@@ -561,15 +561,16 @@ def test_gui_settings_dialog_walkthrough_and_no_emojis(tmp_path: Path, monkeypat
         )
         # Prevent periodic background _poll_kindle_device from overwriting mock_dev with None
         monkeypatch.setattr("kindle_cleaner.gui.app.detect_kindle", lambda **_kw: mock_dev)
-        app._lib_scan_in_flight = True
         app._apply_kindle_device_state(mock_dev)
-        app._lib_scan_in_flight = False
-        changed_lib, scanned_books = app._library_scanner.scan(mock_dev, force=True)
-        assert changed_lib is True and len(scanned_books) == 2
-        app._handle_kindle_library_scanned(changed_lib, scanned_books)
-        _wait_ui(app, 80)
+        # Wait for real background scan -> _events queue -> _poll_events dispatch!
+        for _ in range(30):
+            if app._library_scanned_once:
+                break
+            _wait_ui(app, 60)
 
         # Must stay in 'convert' view automatically when Kindle connects (user choice!)
+        assert app._library_scanned_once is True
+        assert len(app._library_books) == 2
         assert app._view_bar.winfo_ismapped()
         assert app._active_view == "convert"
         assert app._tab_library_btn.cget("text") == t("tab_kindle_lib_count", "ru", count=2)
@@ -581,10 +582,10 @@ def test_gui_settings_dialog_walkthrough_and_no_emojis(tmp_path: Path, monkeypat
         assert app._library_view.winfo_ismapped()
         assert not app._drop_zone.winfo_ismapped()
         assert len(app._library_view._card_frames) == 2
+        assert app._library_view._search_entry.cget("placeholder_text") == t("lib_search_placeholder", "ru")
 
         # Filter search and clear search
-        app._library_view._search_var.set("Булгаков")
-        app._library_view._apply_search_filter()
+        app._library_view.set_search_query("Булгаков")
         _wait_ui(app, 80)
         assert len(app._library_view._card_frames) == 1
         app._library_view._clear_search()

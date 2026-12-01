@@ -850,6 +850,7 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
                 card = self._cards.get(item_id)
                 if kind in (
                     "kindle_detected",
+                    "kindle_library_scanned",
                     "kindle_ejected",
                     "kindle_batch_done",
                     "kindle_batch_checked",
@@ -857,12 +858,15 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
                 ):
                     if kind == "kindle_detected":
                         self._apply_kindle_device_state(ev[2])
+                    elif kind == "kindle_library_scanned":
+                        self._handle_kindle_library_scanned(bool(ev[2]), ev[3])
                     elif kind == "kindle_batch_checked":
                         self._handle_batch_checked(ev[2], ev[3])
                     elif kind == "kindle_batch_done":
                         count = int(ev[2])
                         if count > 0:
                             self.show_toast(t("toast_sent_batch_kindle", self._lang, count=count), kind="success")
+                        self._library_scanner.invalidate()
                         self._poll_kindle_device(force_immediate=True)
                     elif kind == "kindle_ejected":
                         if bool(ev[2]):
@@ -968,23 +972,6 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
                     state.sending_to_kindle = False
                     card.refresh_state()
                     self.show_toast(str(ev[2]), kind="warning", duration_ms=4500)
-                elif kind == "kindle_batch_done":
-                    count = int(ev[2])
-                    if count > 0:
-                        self.show_toast(t("toast_sent_batch_kindle", self._lang, count=count), kind="success")
-                    self._library_scanner.invalidate()
-                    self._poll_kindle_device(force_immediate=True)
-                elif kind == "kindle_ejected":
-                    ok_flag = bool(ev[2])
-                    if ok_flag:
-                        self._apply_kindle_device_state(None)
-                        self.show_toast(t("toast_kindle_ejected", self._lang), kind="success")
-                    else:
-                        self.show_toast(str(ev[3]), kind="warning", duration_ms=4500)
-                elif kind == "kindle_detected":
-                    self._apply_kindle_device_state(ev[2])
-                elif kind == "kindle_library_scanned":
-                    self._handle_kindle_library_scanned(bool(ev[2]), ev[3])
                 elif kind == "error":
                     state.status = "error"
                     state.error_message = str(ev[2])

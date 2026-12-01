@@ -78,10 +78,8 @@ class KindleLibraryView(ctk.CTkFrame):
         search_box.grid(row=0, column=0, sticky="ew", padx=(0, 10))
         search_box.grid_columnconfigure(0, weight=1)
 
-        self._search_var = tk.StringVar(value="")
         self._search_entry = ctk.CTkEntry(
             search_box,
-            textvariable=self._search_var,
             placeholder_text=t("lib_search_placeholder", lang),
             font=font_small(),
             fg_color=palette.input_bg,
@@ -187,6 +185,17 @@ class KindleLibraryView(ctk.CTkFrame):
         self._visible_limit = _PAGE_SIZE
         self._rebuild_list()
 
+    def get_search_query(self) -> str:
+        return self._search_entry.get().strip()
+
+    def set_search_query(self, text: str) -> None:
+        self._search_entry.delete(0, "end")
+        if text:
+            self._search_entry.insert(0, text)
+        self._sync_clear_search_btn()
+        self._visible_limit = _PAGE_SIZE
+        self._rebuild_list()
+
     def clear_books(self) -> None:
         """Reset all books and search state when Kindle disconnects."""
         if self._search_after_id is not None:
@@ -198,7 +207,7 @@ class KindleLibraryView(ctk.CTkFrame):
         self._all_books = []
         self._ctk_images.clear()
         self._loading = False
-        self._search_var.set("")
+        self._search_entry.delete(0, "end")
         self._clear_search_btn.grid_remove()
         self._clear_cards()
         self._empty_label.place_forget()
@@ -213,7 +222,7 @@ class KindleLibraryView(ctk.CTkFrame):
         self._search_after_id = self.after(80, self._apply_search_filter)
 
     def _sync_clear_search_btn(self) -> None:
-        if self._search_var.get().strip():
+        if self.get_search_query():
             self._clear_search_btn.grid(row=0, column=1, sticky="e", padx=(6, 0))
         else:
             self._clear_search_btn.grid_remove()
@@ -224,7 +233,11 @@ class KindleLibraryView(ctk.CTkFrame):
         self._rebuild_list()
 
     def _clear_search(self) -> None:
-        self._search_var.set("")
+        self._search_entry.delete(0, "end")
+        try:
+            self.focus_set()
+        except Exception:
+            pass
         self._sync_clear_search_btn()
         self._visible_limit = _PAGE_SIZE
         self._rebuild_list()
@@ -267,7 +280,7 @@ class KindleLibraryView(ctk.CTkFrame):
         except Exception:
             pass
 
-        query = self._search_var.get().strip()
+        query = self.get_search_query()
         self._sync_clear_search_btn()
 
         if self._loading and not self._all_books:
