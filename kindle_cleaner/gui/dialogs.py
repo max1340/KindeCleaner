@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import queue
 import sys
 import threading
 import webbrowser
@@ -12,6 +13,7 @@ from typing import Callable
 import customtkinter as ctk
 
 from kindle_cleaner import APP_VERSION, CALIBRE_DOWNLOAD_URL
+from kindle_cleaner.calibre_installer import CalibreInstallError, install_calibre_automatically
 from kindle_cleaner.gui.theme import (
     LIGHT_PALETTE,
     ThemePalette,
@@ -242,7 +244,7 @@ class ProfileHelpDialog(ctk.CTkToplevel):
 
 
 class CalibreMissingDialog(ctk.CTkToplevel):
-    """Friendly non-technical prompt when Calibre is not found."""
+    """Friendly non-technical prompt with one-click automatic Calibre download and silent install."""
 
     def __init__(
         self,
@@ -250,10 +252,20 @@ class CalibreMissingDialog(ctk.CTkToplevel):
         palette: ThemePalette,
         lang: str,
         on_recheck: Callable[[], Path | None],
+        on_installed: Callable[[Path], None] | None = None,
     ) -> None:
         super().__init__(master)
         self._on_recheck = on_recheck
+        self._on_installed = on_installed
+        self._palette = palette
         self._lang = lang
+        self._dialog_width = 540
+        self._busy_stage: str | None = None
+        self._cancel_event = threading.Event()
+        self._progress_running = False
+        self._worker_events: queue.Queue[tuple] = queue.Queue()
+        self._poll_after_id: str | None = None
+
         self.title(t("calibre_missing_title", lang))
         self.configure(fg_color=palette.bg)
         self.resizable(False, False)
@@ -261,72 +273,302 @@ class CalibreMissingDialog(ctk.CTkToplevel):
         self.grab_set()
         _apply_window_icon(self)
 
-        box = ctk.CTkFrame(self, fg_color=palette.card, border_color=palette.border, border_width=1, corner_radius=12)
-        box.pack(fill="both", expand=True, padx=16, pady=16)
+        self._box = ctk.CTkFrame(
+            self,
+            fg_color=palette.card,
+            border_color=palette.border,
+            border_width=1,
+            corner_radius=12,
+        )
+        self._box.pack(fill="both", expand=True, padx=16, pady=16)
+        self._box.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(
-            box,
+            self._box,
             text=t("calibre_missing_heading", lang),
             font=font_heading(),
             text_color=palette.text,
             anchor="w",
-        ).pack(fill="x", padx=16, pady=(16, 8))
+        ).grid(row=0, column=0, sticky="ew", padx=16, pady=(16, 8))
 
         ctk.CTkLabel(
-            box,
+            self._box,
             text=t("calibre_missing_body", lang),
             font=font_body(),
             text_color=palette.muted,
-            wraplength=410,
+            wraplength=468,
             justify="left",
             anchor="w",
-        ).pack(fill="x", padx=16, pady=(0, 16))
+        ).grid(row=1, column=0, sticky="ew", padx=16, pady=(0, 12))
 
-        btn_row = ctk.CTkFrame(box, fg_color="transparent")
-        btn_row.pack(fill="x", padx=16, pady=(0, 16))
+        self._progress_frame = ctk.CTkFrame(self._box, fg_color="transparent")
+        self._progress_bar = ctk.CTkProgressBar(
+            self._progress_frame,
+            mode="determinate",
+            height=6,
+            corner_radius=3,
+            progress_color=palette.accent,
+            fg_color=palette.border,
+        )
+        self._progress_bar.set(0.0)
+        self._progress_bar.pack(fill="x", pady=(2, 4))
 
-        ctk.CTkButton(
+        self._status_label = ctk.CTkLabel(
+            self._box,
+            text="",
+            font=font_small(),
+            text_color=palette.muted,
+            wraplength=468,
+            justify="left",
+            anchor="w",
+        )
+
+        btn_row = ctk.CTkFrame(self._box, fg_color="transparent")
+        btn_row.grid(row=4, column=0, sticky="ew", padx=16, pady=(4, 16))
+
+        self._auto_btn = ctk.CTkButton(
             btn_row,
-            text=t("btn_download_calibre", lang),
+            text=t("btn_auto_install_calibre", lang),
             font=font_body_bold(),
             fg_color=palette.accent,
             hover_color=palette.accent_hover,
             text_color=palette.accent_text,
+            text_color_disabled=palette.disabled_fg,
+            corner_radius=8,
+            height=36,
+            command=self._start_auto_install,
+        )
+        self._auto_btn.pack(side="left")
+
+        self._site_btn = ctk.CTkButton(
+            btn_row,
+            text=t("btn_download_calibre", lang),
+            font=font_small(),
+            fg_color=palette.surface,
+            hover_color=palette.border,
+            text_color=palette.text,
+            border_color=palette.border,
+            border_width=1,
             corner_radius=8,
             height=36,
             command=lambda: webbrowser.open(CALIBRE_DOWNLOAD_URL),
-        ).pack(side="left")
+        )
+        self._site_btn.pack(side="left", padx=(8, 0))
 
-        ctk.CTkButton(
+        self._recheck_btn = ctk.CTkButton(
             btn_row,
             text=t("btn_recheck_calibre", lang),
-            font=font_body(),
+            font=font_small(),
             fg_color=palette.accent_soft,
             hover_color=palette.border,
             text_color=palette.text,
+            text_color_disabled=palette.disabled_fg,
             corner_radius=8,
             height=36,
             command=self._handle_recheck,
-        ).pack(side="left", padx=8)
+        )
+        self._recheck_btn.pack(side="left", padx=(8, 0))
 
-        ctk.CTkButton(
+        self._close_btn = ctk.CTkButton(
             btn_row,
             text=t("btn_exit", lang),
-            font=font_body(),
+            font=font_small(),
             fg_color="transparent",
             hover_color=palette.border,
             text_color=palette.muted,
+            text_color_disabled=palette.disabled_fg,
             corner_radius=8,
             height=36,
-            width=80,
-            command=self.destroy,
-        ).pack(side="right")
+            width=76,
+            command=self._handle_close,
+        )
+        self._close_btn.pack(side="right")
 
-        _fit_and_center_over_parent(self, master, width=480, min_height=260, content_frame=box)
+        self.bind("<Escape>", lambda _e: self._handle_close())
+        self.protocol("WM_DELETE_WINDOW", self._handle_close)
+        _fit_and_center_over_parent(
+            self,
+            master,
+            width=self._dialog_width,
+            min_height=240,
+            content_frame=self._box,
+        )
+
+    def _refit_height(self) -> None:
+        if not self.winfo_exists():
+            return
+        self.update_idletasks()
+        self._box.update_idletasks()
+        scale = _get_win_scale(self)
+        sw = self.winfo_screenwidth()
+        sh = self.winfo_screenheight()
+        max_logical_w = max(400, int((sw - 40) / scale))
+        clamped_w = min(self._dialog_width, max_logical_w)
+        req_phys_h = max(self.winfo_reqheight(), self._box.winfo_reqheight() + int(32 * scale))
+        logical_h = max(240, math.ceil(req_phys_h / scale) + 8)
+        max_logical_h = max(300, int((sh - 80) / scale))
+        logical_h = min(logical_h, max_logical_h)
+        cur_x = max(20, min(self.winfo_x(), max(20, sw - int(clamped_w * scale) - 20)))
+        cur_y = max(20, min(self.winfo_y(), max(20, sh - int(logical_h * scale) - 40)))
+        self.minsize(clamped_w, logical_h)
+        self.geometry(f"{clamped_w}x{logical_h}+{cur_x}+{cur_y}")
+
+    def _stop_progress_safely(self) -> None:
+        if self._progress_running:
+            self._progress_running = False
+            try:
+                self._progress_bar.stop()
+            except Exception:
+                pass
+
+    def _start_auto_install(self) -> None:
+        if self._busy_stage is not None:
+            return
+        self._cancel_event = threading.Event()
+        self._worker_events = queue.Queue()
+        self._busy_stage = "preparing"
+        self._auto_btn.configure(state="disabled")
+        self._recheck_btn.configure(state="disabled")
+        self._stop_progress_safely()
+        self._progress_bar.configure(mode="determinate")
+        self._progress_bar.set(0.0)
+        self._progress_frame.grid(row=2, column=0, sticky="ew", padx=16, pady=(0, 4))
+        self._status_label.configure(text=t("calibre_dl_preparing", self._lang), text_color=self._palette.muted)
+        self._status_label.grid(row=3, column=0, sticky="ew", padx=16, pady=(0, 8))
+        self._refit_height()
+        threading.Thread(target=self._install_worker, daemon=True, name="calibre_auto_install").start()
+        self._schedule_worker_poll()
+
+    def _schedule_worker_poll(self) -> None:
+        if self._poll_after_id is not None:
+            try:
+                self.after_cancel(self._poll_after_id)
+            except Exception:
+                pass
+            self._poll_after_id = None
+        if self.winfo_exists():
+            self._poll_after_id = self.after(40, self._poll_worker_events)
+
+    def _poll_worker_events(self) -> None:
+        self._poll_after_id = None
+        if not self.winfo_exists():
+            return
+        keep_polling = True
+        while True:
+            try:
+                ev = self._worker_events.get_nowait()
+            except queue.Empty:
+                break
+            kind = ev[0]
+            if kind == "stage":
+                self._on_worker_stage(ev[1], ev[2], ev[3])
+            elif kind == "success":
+                keep_polling = False
+                self._on_install_success(ev[1])
+                return
+            elif kind == "error":
+                keep_polling = False
+                self._on_install_error(ev[1], cancelled=ev[2])
+        if keep_polling and self._busy_stage is not None and self.winfo_exists():
+            self._schedule_worker_poll()
+
+    def _install_worker(self) -> None:
+        def _on_stage(stage: str, done: int, total: int) -> None:
+            if self._cancel_event.is_set() and stage != "installing":
+                return
+            self._worker_events.put(("stage", stage, done, total))
+
+        try:
+            found_path = install_calibre_automatically(
+                stage_cb=_on_stage,
+                cancel_event=self._cancel_event,
+            )
+            self._worker_events.put(("success", found_path))
+        except CalibreInstallError as exc:
+            self._worker_events.put(("error", exc.user_message, exc.cancelled))
+        except Exception:
+            self._worker_events.put(("error", t("err_calibre_install_failed", self._lang), False))
+
+    def _on_worker_stage(self, stage: str, done: int, total: int) -> None:
+        if not self.winfo_exists():
+            return
+        self._busy_stage = stage
+        if stage == "preparing":
+            self._status_label.configure(text=t("calibre_dl_preparing", self._lang), text_color=self._palette.muted)
+        elif stage == "downloading":
+            if total > 0:
+                frac = max(0.0, min(1.0, done / total))
+                pct = int(frac * 100)
+                self._progress_bar.set(frac)
+                txt = t(
+                    "calibre_dl_progress",
+                    self._lang,
+                    done=format_file_size(done),
+                    total=format_file_size(total),
+                    pct=pct,
+                )
+            else:
+                txt = t("calibre_dl_progress_nosize", self._lang, done=format_file_size(done))
+            self._status_label.configure(text=txt, text_color=self._palette.muted)
+        elif stage == "installing":
+            self._close_btn.configure(state="disabled")
+            self._progress_bar.configure(mode="indeterminate")
+            if not self._progress_running:
+                self._progress_running = True
+                self._progress_bar.start()
+            self._status_label.configure(
+                text=t("calibre_installing_wait", self._lang),
+                text_color=self._palette.text,
+            )
+            self._refit_height()
+
+    def _on_install_success(self, found_path: Path) -> None:
+        self._busy_stage = None
+        self._stop_progress_safely()
+        if self.winfo_exists():
+            self.destroy()
+        if self._on_installed is not None:
+            self._on_installed(found_path)
+        else:
+            self._on_recheck()
+
+    def _on_install_error(self, message: str, *, cancelled: bool) -> None:
+        self._busy_stage = None
+        self._stop_progress_safely()
+        if not self.winfo_exists():
+            return
+        self._progress_bar.configure(mode="determinate")
+        self._progress_bar.set(0.0)
+        self._progress_frame.grid_remove()
+        self._auto_btn.configure(state="normal")
+        self._recheck_btn.configure(state="normal")
+        self._close_btn.configure(state="normal")
+        self._status_label.configure(
+            text=message,
+            text_color=self._palette.muted if cancelled else self._palette.error_fg,
+        )
+        self._status_label.grid(row=3, column=0, sticky="ew", padx=16, pady=(0, 8))
+        self._refit_height()
 
     def _handle_recheck(self) -> None:
+        if self._busy_stage is not None:
+            return
         if self._on_recheck() is not None:
             self.destroy()
+
+    def _handle_close(self) -> None:
+        if self._busy_stage == "installing":
+            return
+        if self._poll_after_id is not None:
+            try:
+                self.after_cancel(self._poll_after_id)
+            except Exception:
+                pass
+            self._poll_after_id = None
+        self._cancel_event.set()
+        self._busy_stage = None
+        self._stop_progress_safely()
+        self.destroy()
 
 
 class ConfirmCloseDialog(ctk.CTkToplevel):

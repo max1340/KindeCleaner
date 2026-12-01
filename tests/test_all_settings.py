@@ -256,8 +256,9 @@ def test_gui_settings_dialog_walkthrough_and_no_emojis(tmp_path: Path, monkeypat
     monkeypatch.setattr("kindle_cleaner.gui.app.find_ebook_convert", lambda: None)
     monkeypatch.setattr("kindle_cleaner.gui.app.check_for_update", lambda: None)
 
+    from kindle_cleaner.gui import dialogs as gui_dialogs
     from kindle_cleaner.gui.app import KindleCleanerApp
-    from kindle_cleaner.gui.dialogs import ProfileHelpDialog, UpdateDialog
+    from kindle_cleaner.gui.dialogs import CalibreMissingDialog, ProfileHelpDialog, UpdateDialog
     from kindle_cleaner.gui.queue_card import QueueCard, QueueItemState
     from kindle_cleaner.gui.settings_dialog import SettingsDialog
     from kindle_cleaner.updater import UpdateInfo
@@ -499,6 +500,46 @@ def test_gui_settings_dialog_walkthrough_and_no_emojis(tmp_path: Path, monkeypat
         assert converting_h <= waiting_h + int(24 * scale), f"converting={converting_h} vs waiting={waiting_h}"
         assert converting_h <= done_h + int(24 * scale), f"converting={converting_h} vs done={done_h}"
         assert converting_h < int(120 * scale), f"card inflated to {converting_h}px at scale {scale}"
+
+        # 7b. CalibreMissingDialog fits on HiDPI, runs auto-install flow cleanly, and triggers on_installed
+        fake_calibre_exe = tmp_path / "MockCalibre" / "ebook-convert.exe"
+        fake_calibre_exe.parent.mkdir(parents=True)
+        fake_calibre_exe.write_text("exe", encoding="utf-8")
+        installed_results: list[Path] = []
+
+        def _fake_auto_install(stage_cb=None, cancel_event=None) -> Path:
+            if stage_cb is not None:
+                stage_cb("preparing", 0, 0)
+                stage_cb("downloading", 1024, 2048)
+                stage_cb("installing", 0, 0)
+            return fake_calibre_exe
+
+        monkeypatch.setattr(gui_dialogs, "install_calibre_automatically", _fake_auto_install)
+        cal_dlg = CalibreMissingDialog(
+            app,
+            app._palette,
+            "ru",
+            on_recheck=lambda: None,
+            on_installed=lambda p: installed_results.append(p),
+        )
+        _wait_ui(app, 140)
+        cal_w = cal_dlg.winfo_width()
+        cal_h = cal_dlg.winfo_height()
+        assert cal_dlg._auto_btn.winfo_rootx() + cal_dlg._auto_btn.winfo_width() <= cal_dlg.winfo_rootx() + cal_w
+        assert cal_dlg._close_btn.winfo_rootx() + cal_dlg._close_btn.winfo_width() <= cal_dlg.winfo_rootx() + cal_w
+        assert cal_dlg._auto_btn.winfo_rooty() + cal_dlg._auto_btn.winfo_height() <= cal_dlg.winfo_rooty() + cal_h + 2
+
+        cal_dlg._auto_btn.invoke()
+        _wait_ui(app, 220)
+        assert installed_results == [fake_calibre_exe]
+        assert not cal_dlg.winfo_exists()
+
+        # Queuing books while Calibre is absent records them in _pending_files_after_calibre
+        app._calibre_path = None
+        monkeypatch.setattr(app, "_show_calibre_missing_dialog", lambda: None)
+        app.enqueue_files([src])
+        assert app._pending_files_after_calibre == [src]
+        app._pending_files_after_calibre.clear()
     finally:
         app.shutdown()
 

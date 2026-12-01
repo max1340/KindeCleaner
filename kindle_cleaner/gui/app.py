@@ -111,6 +111,8 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
         self._closing = False
         self._available_update: UpdateInfo | None = None
         self._calibre_path: Path | None = find_ebook_convert()
+        self._calibre_dialog: CalibreMissingDialog | None = None
+        self._pending_files_after_calibre: list[Path] = []
 
         self._build_ui()
         self._register_dnd()
@@ -520,6 +522,18 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
 
     def enqueue_files(self, paths: list[Path]) -> None:
         """Validate, deduplicate, and enqueue dropped/selected books."""
+        if self._calibre_path is None:
+            self._calibre_path = find_ebook_convert()
+            if self._calibre_path is None:
+                seen_pending = {os.path.normcase(str(p)) for p in self._pending_files_after_calibre}
+                for p in paths:
+                    norm = os.path.normcase(str(p))
+                    if norm not in seen_pending:
+                        self._pending_files_after_calibre.append(p)
+                        seen_pending.add(norm)
+                self._show_calibre_missing_dialog()
+                return
+
         expanded: list[Path] = []
         for p in paths:
             if p.is_dir():
@@ -1394,15 +1408,42 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
     def _open_profile_help(self) -> None:
         ProfileHelpDialog(self, self._palette, self._lang, active_profile=self._active_profile())
 
+    def _on_calibre_ready(self, found: Path, *, installed: bool) -> None:
+        self._calibre_path = found
+        self._calibre_dialog = None
+        toast_key = "toast_calibre_installed" if installed else "toast_calibre_found"
+        self.show_toast(t(toast_key, self._lang), kind="success")
+        if self._pending_files_after_calibre:
+            pending = list(self._pending_files_after_calibre)
+            self._pending_files_after_calibre.clear()
+            self.after(50, lambda files=pending: self.enqueue_files(files))
+
     def _show_calibre_missing_dialog(self) -> None:
+        if self._calibre_dialog is not None:
+            try:
+                if self._calibre_dialog.winfo_exists():
+                    self._calibre_dialog.lift()
+                    self._calibre_dialog.focus_force()
+                    return
+            except Exception:
+                self._calibre_dialog = None
+
         def _recheck() -> Path | None:
             found = find_ebook_convert()
             if found is not None:
-                self._calibre_path = found
-                self.show_toast(t("toast_calibre_found", self._lang), kind="success")
+                self._on_calibre_ready(found, installed=False)
             return found
 
-        CalibreMissingDialog(self, self._palette, self._lang, on_recheck=_recheck)
+        def _installed(found: Path) -> None:
+            self._on_calibre_ready(found, installed=True)
+
+        self._calibre_dialog = CalibreMissingDialog(
+            self,
+            self._palette,
+            self._lang,
+            on_recheck=_recheck,
+            on_installed=_installed,
+        )
 
     def _open_settings(self) -> None:
         SettingsDialog(

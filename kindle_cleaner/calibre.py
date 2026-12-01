@@ -83,6 +83,7 @@ def find_ebook_convert(app_dir: Path | None = None) -> Path | None:
     3. C:\\Program Files (x86)\\Calibre2\\
     4. Windows Registry
     5. Directory next to the application
+    6. Per-user / portable Calibre folders
     """
     # 1. PATH
     from_path = shutil.which("ebook-convert") or shutil.which("ebook-convert.exe")
@@ -115,6 +116,25 @@ def find_ebook_convert(app_dir: Path | None = None) -> Path | None:
     ):
         if local_candidate.is_file():
             return local_candidate
+
+    # 6. Per-user / portable Calibre locations
+    local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+    user_profile = os.environ.get("USERPROFILE", "").strip()
+    extra_candidates: list[Path] = []
+    if local_app_data:
+        lad = Path(local_app_data)
+        extra_candidates.extend(
+            [
+                lad / "Calibre2" / "ebook-convert.exe",
+                lad / "Programs" / "Calibre2" / "ebook-convert.exe",
+                lad / "KindleCleaner" / "Calibre Portable" / "Calibre" / "ebook-convert.exe",
+            ]
+        )
+    if user_profile:
+        extra_candidates.append(Path(user_profile) / "Calibre Portable" / "Calibre" / "ebook-convert.exe")
+    for extra in extra_candidates:
+        if extra.is_file():
+            return extra
 
     return None
 

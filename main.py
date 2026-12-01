@@ -126,8 +126,11 @@ def main(argv: list[str] | None = None) -> int:
     if file_args:
         settings = load_settings()
         if settings.auto_close_context_menu:
-            logger.info("Running headless context-menu conversion for %d file(s)", len(file_args))
-            return _run_headless_context_menu(file_args)
+            from kindle_cleaner.calibre import find_ebook_convert
+
+            if find_ebook_convert() is not None:
+                logger.info("Running headless context-menu conversion for %d file(s)", len(file_args))
+                return _run_headless_context_menu(file_args)
 
     from kindle_cleaner.gui.app import KindleCleanerApp
 
