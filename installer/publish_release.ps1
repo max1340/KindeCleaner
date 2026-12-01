@@ -62,12 +62,38 @@ try {
     git push origin main
     git push -f origin "v$CleanVersion"
 
-    # 5. Publish GitHub Release with KindleCleaner.exe
-    & gh release create "v$CleanVersion" $ExePath `
+    # 5. Publish GitHub Release with KindleCleaner.exe (draft -> HTTP/1.1 curl upload -> publish)
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & gh release view "v$CleanVersion" --repo "max1340/KindeCleaner" 2>$null | Out-Null
+    $existsCode = $LASTEXITCODE
+    $ErrorActionPreference = $prevPref
+    if ($existsCode -eq 0) {
+        & gh release delete "v$CleanVersion" --repo "max1340/KindeCleaner" -y
+        if ($LASTEXITCODE -ne 0) { throw "Failed deleting existing release v$CleanVersion" }
+    }
+
+    & gh release create "v$CleanVersion" --draft `
         --repo "max1340/KindeCleaner" `
         --title "Книги для Kindle $CleanVersion" `
         --notes-file $TempNotes
-    if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
+    if ($LASTEXITCODE -ne 0) { throw "gh release create --draft failed with exit code $LASTEXITCODE" }
+
+    $relJson = & gh release view "v$CleanVersion" --repo "max1340/KindeCleaner" --json uploadUrl | ConvertFrom-Json
+    $uploadBase = ($relJson.uploadUrl -replace '\{\?name,label\}$', '')
+    $token = (& gh auth token).Trim()
+    $assetName = [System.IO.Path]::GetFileName($ExePath)
+
+    $curlOut = & curl.exe --http1.1 --fail-with-body --connect-timeout 20 --max-time 600 --speed-limit 1000 --speed-time 60 `
+        -X POST "$($uploadBase)?name=$assetName" `
+        -H "Authorization: Bearer $token" `
+        -H "Accept: application/vnd.github+json" `
+        -H "Content-Type: application/octet-stream" `
+        --data-binary "@$ExePath"
+    if ($LASTEXITCODE -ne 0) { throw "curl upload failed ($LASTEXITCODE): $curlOut" }
+
+    & gh release edit "v$CleanVersion" --repo "max1340/KindeCleaner" --draft=false
+    if ($LASTEXITCODE -ne 0) { throw "gh release publish (--draft=false) failed with exit code $LASTEXITCODE" }
 
     Write-Host "Published release v$CleanVersion (SHA256: $Sha256)" -ForegroundColor Green
 } finally {

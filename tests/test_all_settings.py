@@ -540,6 +540,73 @@ def test_gui_settings_dialog_walkthrough_and_no_emojis(tmp_path: Path, monkeypat
         app.enqueue_files([src])
         assert app._pending_files_after_calibre == [src]
         app._pending_files_after_calibre.clear()
+
+        # 7c. Kindle Library View switcher & grouping/search/sort on mock USB Kindle
+        from kindle_cleaner.kindle_device import KindleDeviceInfo
+
+        assert not app._view_bar.winfo_ismapped()
+        mock_kindle_root = tmp_path / "MockKindle"
+        mock_dl = mock_kindle_root / "documents" / "Downloads"
+        mock_dl.mkdir(parents=True)
+        (mock_dl / "Михаил Булгаков - Собачье сердце.txt").write_text("Book A", encoding="utf-8")
+        (mock_dl / "Братья Стругацкие - Трудно быть богом.txt").write_text("Book B", encoding="utf-8")
+        mock_dev = KindleDeviceInfo(
+            mode="usb",
+            name="Kindle",
+            drive_root=mock_kindle_root,
+            target_subdir=r"documents\Downloads",
+            target_display=str(mock_dl),
+            free_bytes=4_000_000_000,
+            total_bytes=8_000_000_000,
+        )
+        # Prevent background thread from racing our synchronous scan assertion
+        app._lib_scan_in_flight = True
+        app._apply_kindle_device_state(mock_dev)
+        app._lib_scan_in_flight = False
+        changed_lib, scanned_books = app._library_scanner.scan(mock_dev, force=True)
+        assert changed_lib is True and len(scanned_books) == 2
+        app._handle_kindle_library_scanned(changed_lib, scanned_books)
+        _wait_ui(app, 80)
+
+        # Must stay in 'convert' view automatically when Kindle connects (user choice!)
+        assert app._view_bar.winfo_ismapped()
+        assert app._active_view == "convert"
+        assert app._tab_library_btn.cget("text") == t("tab_kindle_lib_count", "ru", count=2)
+
+        # Switch to 'На Kindle' view manually
+        app._tab_library_btn.invoke()
+        _wait_ui(app, 120)
+        assert app._active_view == "library"
+        assert app._library_view.winfo_ismapped()
+        assert not app._drop_zone.winfo_ismapped()
+        assert len(app._library_view._card_frames) == 2
+
+        # Filter search and clear search
+        app._library_view._search_var.set("Булгаков")
+        app._library_view._apply_search_filter()
+        _wait_ui(app, 80)
+        assert len(app._library_view._card_frames) == 1
+        app._library_view._clear_search()
+        _wait_ui(app, 80)
+        assert len(app._library_view._card_frames) == 2
+
+        # Switch sort modes cleanly
+        app._library_view._sort_selector._buttons_dict[t("lib_sort_recent", "ru")].invoke()
+        _wait_ui(app, 80)
+        assert app._library_view.sort_mode == "recent"
+        app._library_view._sort_selector._buttons_dict[t("lib_sort_title", "ru")].invoke()
+        _wait_ui(app, 80)
+        assert app._library_view.sort_mode == "title"
+        app._library_view._sort_selector._buttons_dict[t("lib_sort_author", "ru")].invoke()
+        _wait_ui(app, 80)
+        assert app._library_view.sort_mode == "author"
+
+        # Disconnecting returns automatically to 'convert' and hides switcher
+        app._apply_kindle_device_state(None)
+        _wait_ui(app, 80)
+        assert app._active_view == "convert"
+        assert not app._view_bar.winfo_ismapped()
+        assert not app._library_view.winfo_ismapped()
     finally:
         app.shutdown()
 

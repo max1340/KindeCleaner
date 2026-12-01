@@ -38,6 +38,7 @@ from kindle_cleaner.gui.dialogs import (
     UpdateDialog,
 )
 from kindle_cleaner.gui.drop_zone import DropZone
+from kindle_cleaner.gui.kindle_library_view import KindleLibraryView
 from kindle_cleaner.gui.queue_card import QueueCard, QueueItemState
 from kindle_cleaner.gui.settings_dialog import SettingsDialog
 from kindle_cleaner.gui.theme import (
@@ -58,6 +59,13 @@ from kindle_cleaner.kindle_device import (
     find_existing_book_on_kindle,
     format_gb_size,
     send_to_kindle,
+)
+from kindle_cleaner.kindle_library import (
+    KindleBookItem,
+    KindleLibraryScanner,
+    count_unique_authors,
+    format_authors_count_ru,
+    format_books_count_ru,
 )
 from kindle_cleaner.logging_setup import get_logger
 from kindle_cleaner.metadata import parse_author_title_from_filename
@@ -113,6 +121,11 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
         self._calibre_path: Path | None = find_ebook_convert()
         self._calibre_dialog: CalibreMissingDialog | None = None
         self._pending_files_after_calibre: list[Path] = []
+        self._active_view: str = "convert"
+        self._library_scanner = KindleLibraryScanner()
+        self._library_books: list[KindleBookItem] = []
+        self._library_scanned_once = False
+        self._lib_scan_in_flight = False
 
         self._build_ui()
         self._register_dnd()
@@ -230,10 +243,68 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
         self._main_column = ctk.CTkFrame(self, fg_color="transparent")
         self._main_column.grid(row=0, column=0, sticky="nsew", padx=self._current_side_pad)
         self._main_column.grid_columnconfigure(0, weight=1)
-        self._main_column.grid_rowconfigure(0, weight=1)
-        self._main_column.grid_rowconfigure(1, weight=0)
+        self._main_column.grid_rowconfigure(0, weight=0, minsize=0)
+        self._main_column.grid_rowconfigure(1, weight=1)
         self._main_column.grid_rowconfigure(2, weight=0, minsize=0)
-        self._main_column.grid_rowconfigure(3, weight=0, minsize=52)
+        self._main_column.grid_rowconfigure(3, weight=0, minsize=0)
+        self._main_column.grid_rowconfigure(4, weight=0, minsize=52)
+
+        # 0. Contextual view switcher bar (shown only while a Kindle is connected)
+        self._view_bar = ctk.CTkFrame(self._main_column, fg_color="transparent")
+        self._view_bar.grid_columnconfigure(1, weight=1)
+
+        tab_capsule = ctk.CTkFrame(self._view_bar, fg_color=p.seg_bg, corner_radius=9, height=36)
+        tab_capsule.grid(row=0, column=0, sticky="w")
+
+        self._tab_convert_btn = ctk.CTkButton(
+            tab_capsule,
+            text=t("tab_convert", lang),
+            font=font_small(),
+            height=30,
+            corner_radius=7,
+            fg_color=p.seg_selected,
+            hover_color=p.seg_selected_hover,
+            text_color=p.seg_selected_text,
+            command=lambda: self._set_active_view("convert"),
+        )
+        self._tab_convert_btn.pack(side="left", padx=(3, 2), pady=3)
+
+        self._tab_library_btn = ctk.CTkButton(
+            tab_capsule,
+            text=t("tab_kindle_lib", lang),
+            font=font_small(),
+            height=30,
+            corner_radius=7,
+            fg_color=p.seg_unselected,
+            hover_color=p.seg_unselected_hover,
+            text_color=p.seg_text,
+            command=lambda: self._set_active_view("library"),
+        )
+        self._tab_library_btn.pack(side="left", padx=(0, 3), pady=3)
+
+        self._lib_summary_label = ctk.CTkLabel(
+            self._view_bar,
+            text="",
+            font=font_small(),
+            text_color=p.muted,
+            anchor="e",
+        )
+        self._lib_summary_label.grid(row=0, column=1, sticky="e", padx=(12, 0))
+
+        self._refresh_lib_btn = ctk.CTkButton(
+            self._view_bar,
+            text=t("btn_refresh_lib", lang),
+            font=font_small(),
+            height=32,
+            width=86,
+            corner_radius=8,
+            fg_color=p.card,
+            hover_color=p.card_hover,
+            text_color=p.text,
+            border_color=p.border,
+            border_width=1,
+            command=self._refresh_kindle_library,
+        )
 
         # 1. Adaptive DropZone (fills window when empty, shrinks to compact strip when queued)
         self._drop_zone = DropZone(
@@ -242,11 +313,12 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
             lang=lang,
             on_browse=self._open_file_dialog,
         )
-        self._drop_zone.grid(row=0, column=0, sticky="nsew", padx=0, pady=(20, 12))
+        self._drop_zone.grid(row=1, column=0, sticky="nsew", padx=0, pady=(20, 12))
 
         # 2. Profile selector bar + inline 'Что это?' + contextual 'Очистить завершённые'
-        profile_bar = ctk.CTkFrame(self._main_column, fg_color="transparent")
-        profile_bar.grid(row=1, column=0, sticky="ew", padx=0, pady=(0, 12))
+        self._profile_bar = ctk.CTkFrame(self._main_column, fg_color="transparent")
+        profile_bar = self._profile_bar
+        profile_bar.grid(row=2, column=0, sticky="ew", padx=0, pady=(0, 12))
         profile_bar.grid_columnconfigure(3, weight=1)
 
         self._profile_label = ctk.CTkLabel(
@@ -337,9 +409,18 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
         self._queue_scroll.grid_columnconfigure(0, weight=1)
         self._queue_scroll._parent_canvas.bind("<Configure>", lambda _e: self._sync_queue_scrollbar(), add=True)
 
+        # 3b. Scrollable Kindle library view (shown when switched to 'На Kindle')
+        self._library_view = KindleLibraryView(
+            self._main_column,
+            palette=p,
+            lang=lang,
+            on_show_in_folder=self._show_in_folder,
+            on_open_file=self._open_output_file,
+        )
+
         # 4. Single unified bottom footer (Kindle cluster | counter | Настройки)
         footer = ctk.CTkFrame(self._main_column, fg_color="transparent")
-        footer.grid(row=3, column=0, sticky="ew", padx=0, pady=(4, 18))
+        footer.grid(row=4, column=0, sticky="ew", padx=0, pady=(4, 18))
         footer.grid_columnconfigure(1, weight=1)
 
         kindle_cluster = ctk.CTkFrame(footer, fg_color="transparent")
@@ -522,6 +603,9 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
 
     def enqueue_files(self, paths: list[Path]) -> None:
         """Validate, deduplicate, and enqueue dropped/selected books."""
+        if self._active_view == "library":
+            self._set_active_view("convert")
+
         if self._calibre_path is None:
             self._calibre_path = find_ebook_convert()
             if self._calibre_path is None:
@@ -878,6 +962,7 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
                             t("toast_sent_to_kindle", self._lang, name=sent_name),
                             kind="success",
                         )
+                    self._library_scanner.invalidate()
                     self._poll_kindle_device(force_immediate=True)
                 elif kind == "kindle_send_error":
                     state.sending_to_kindle = False
@@ -887,6 +972,7 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
                     count = int(ev[2])
                     if count > 0:
                         self.show_toast(t("toast_sent_batch_kindle", self._lang, count=count), kind="success")
+                    self._library_scanner.invalidate()
                     self._poll_kindle_device(force_immediate=True)
                 elif kind == "kindle_ejected":
                     ok_flag = bool(ev[2])
@@ -897,6 +983,8 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
                         self.show_toast(str(ev[3]), kind="warning", duration_ms=4500)
                 elif kind == "kindle_detected":
                     self._apply_kindle_device_state(ev[2])
+                elif kind == "kindle_library_scanned":
+                    self._handle_kindle_library_scanned(bool(ev[2]), ev[3])
                 elif kind == "error":
                     state.status = "error"
                     state.error_message = str(ev[2])
@@ -962,29 +1050,138 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
         done = sum(1 for st in self._items.values() if st.status == "done")
         finished = sum(1 for st in self._items.values() if st.status in ("done", "error"))
 
-        if total == 0:
+        if self._active_view == "library" and self._kindle_device is not None:
+            self._drop_zone.grid_remove()
+            self._profile_bar.grid_remove()
             self._queue_container.grid_remove()
+            self._main_column.grid_rowconfigure(1, weight=1, minsize=180)
             self._main_column.grid_rowconfigure(2, weight=0, minsize=0)
-            self._main_column.grid_rowconfigure(0, weight=1)
-            self._drop_zone.set_compact(False)
-            self._drop_zone.grid(row=0, column=0, sticky="nsew", padx=0, pady=(20, 12))
+            self._main_column.grid_rowconfigure(3, weight=0, minsize=0)
+            self._library_view.grid(row=1, column=0, rowspan=3, sticky="nsew", padx=0, pady=(6, 8))
             self._counter_label.grid_remove()
         else:
-            self._main_column.grid_rowconfigure(0, weight=0)
-            self._main_column.grid_rowconfigure(2, weight=1, minsize=180)
-            self._drop_zone.set_compact(True)
-            self._drop_zone.grid(row=0, column=0, sticky="ew", padx=0, pady=(20, 10))
-            self._queue_container.grid(row=2, column=0, sticky="nsew", padx=0, pady=(0, 8))
-            self._counter_label.configure(text=t("counter_text", self._lang, done=done, total=total))
-            self._counter_label.grid(row=0, column=1)
-            self.after(20, self._sync_queue_scrollbar)
+            self._library_view.grid_remove()
+            self._profile_bar.grid(row=2, column=0, sticky="ew", padx=0, pady=(0, 12))
+            if total == 0:
+                self._queue_container.grid_remove()
+                self._main_column.grid_rowconfigure(3, weight=0, minsize=0)
+                self._main_column.grid_rowconfigure(1, weight=1)
+                self._drop_zone.set_compact(False)
+                self._drop_zone.grid(row=1, column=0, sticky="nsew", padx=0, pady=(14, 12))
+                self._counter_label.grid_remove()
+            else:
+                self._main_column.grid_rowconfigure(1, weight=0)
+                self._main_column.grid_rowconfigure(3, weight=1, minsize=180)
+                self._drop_zone.set_compact(True)
+                self._drop_zone.grid(row=1, column=0, sticky="ew", padx=0, pady=(14, 10))
+                self._queue_container.grid(row=3, column=0, sticky="nsew", padx=0, pady=(0, 8))
+                self._counter_label.configure(text=t("counter_text", self._lang, done=done, total=total))
+                self._counter_label.grid(row=0, column=1)
+                self.after(20, self._sync_queue_scrollbar)
 
         if finished > 0:
             self._clear_done_btn.grid(row=0, column=3, sticky="e", padx=(12, 0))
         else:
             self._clear_done_btn.grid_remove()
 
+        self._update_view_tabs()
         self._update_kindle_strip_buttons()
+
+    def _update_view_tabs(self) -> None:
+        p = self._palette
+        lang = self._lang
+        q_count = len(self._items)
+        conv_text = t("tab_convert_count", lang, count=q_count) if q_count > 0 else t("tab_convert", lang)
+        if self._library_scanned_once:
+            lib_text = t("tab_kindle_lib_count", lang, count=len(self._library_books))
+        else:
+            lib_text = t("tab_kindle_lib", lang)
+
+        is_lib = self._active_view == "library" and self._kindle_device is not None
+        self._tab_convert_btn.configure(
+            text=conv_text,
+            fg_color=p.seg_unselected if is_lib else p.seg_selected,
+            hover_color=p.seg_unselected_hover if is_lib else p.seg_selected_hover,
+            text_color=p.seg_text if is_lib else p.seg_selected_text,
+        )
+        self._tab_library_btn.configure(
+            text=lib_text,
+            fg_color=p.seg_selected if is_lib else p.seg_unselected,
+            hover_color=p.seg_selected_hover if is_lib else p.seg_unselected_hover,
+            text_color=p.seg_selected_text if is_lib else p.seg_text,
+        )
+
+        if self._kindle_device is not None and self._library_books:
+            summary = t(
+                "lib_summary",
+                lang,
+                books=format_books_count_ru(len(self._library_books), lang),
+                authors=format_authors_count_ru(count_unique_authors(self._library_books), lang),
+            )
+            self._lib_summary_label.configure(text=summary)
+        elif self._kindle_device is not None and self._lib_scan_in_flight and not self._library_scanned_once:
+            self._lib_summary_label.configure(text=t("lib_summary_loading", lang))
+        else:
+            self._lib_summary_label.configure(text="")
+
+        if is_lib:
+            self._refresh_lib_btn.grid(row=0, column=2, sticky="e", padx=(10, 0))
+        else:
+            self._refresh_lib_btn.grid_remove()
+
+    def _set_active_view(self, view: str) -> None:
+        if view == "library" and self._kindle_device is None:
+            view = "convert"
+        if self._active_view == view:
+            return
+        self._active_view = view
+        self._refresh_empty_and_counter()
+        if view == "library" and not self._library_scanned_once:
+            self._library_view.set_loading()
+            self._trigger_kindle_library_scan(force=False)
+
+    def _refresh_kindle_library(self) -> None:
+        if self._kindle_device is None:
+            return
+        self._library_scanner.invalidate()
+        self._library_view.set_loading()
+        self._trigger_kindle_library_scan(force=True)
+
+    def _trigger_kindle_library_scan(self, *, force: bool = False) -> None:
+        dev = self._kindle_device
+        if dev is None or self._closing or self._lib_scan_in_flight:
+            return
+        self._lib_scan_in_flight = True
+        target_subdir = self._settings.kindle_target_folder
+        calibre_exe = self._calibre_path
+        self._update_view_tabs()
+
+        def _worker() -> None:
+            try:
+                changed, books = self._library_scanner.scan(
+                    dev,
+                    target_subdir=target_subdir,
+                    ebook_convert_path=calibre_exe,
+                    force=force,
+                )
+                if not self._closing:
+                    self._events.put(("kindle_library_scanned", "", changed, books))
+            except Exception as exc:
+                logger.debug("Kindle library background scan failed: %s", exc)
+            finally:
+                self._lib_scan_in_flight = False
+
+        threading.Thread(target=_worker, daemon=True, name="kindle_lib_scan").start()
+
+    def _handle_kindle_library_scanned(self, changed: bool, books: list[KindleBookItem]) -> None:
+        if self._kindle_device is None:
+            return
+        first_scan = not self._library_scanned_once
+        self._library_scanned_once = True
+        self._library_books = list(books)
+        if changed or first_scan:
+            self._library_view.set_books(self._library_books)
+        self._update_view_tabs()
 
     def _on_profile_changed(self, _label: str) -> None:
         self._settings.default_profile = self._active_profile()
@@ -1033,6 +1230,7 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
             self._kindle_poll_after_id = self.after(2500, self._poll_kindle_device)
 
     def _apply_kindle_device_state(self, dev: KindleDeviceInfo | None) -> None:
+        prev_dev = self._kindle_device
         self._kindle_device = dev
         connected = dev is not None
         p = self._palette
@@ -1045,6 +1243,14 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
             self._auto_send_chk.grid_remove()
             self._send_all_kindle_btn.grid_remove()
             self._eject_kindle_btn.grid_remove()
+            self._view_bar.grid_remove()
+            self._library_scanner.invalidate()
+            self._library_books = []
+            self._library_scanned_once = False
+            self._library_view.clear_books()
+            if self._active_view == "library":
+                self._active_view = "convert"
+                self._refresh_empty_and_counter()
         else:
             if dev.mode == "usb" and dev.free_bytes is not None:
                 drive = dev.drive_root.drive.rstrip("\\") if dev.drive_root else "Kindle"
@@ -1059,11 +1265,17 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
             self._kindle_status_label.configure(text=status_txt, text_color=p.text)
             self._auto_send_chk.grid(row=0, column=1, sticky="w", padx=(14, 0))
             self._eject_kindle_btn.grid(row=0, column=3, sticky="w", padx=(8, 0))
+            self._view_bar.grid(row=0, column=0, sticky="ew", padx=0, pady=(16, 4))
+            if prev_dev is None or prev_dev.drive_root != dev.drive_root or prev_dev.mode != dev.mode:
+                self._library_scanner.invalidate()
+                self._library_scanned_once = False
+            self._trigger_kindle_library_scan(force=False)
 
         for card in self._cards.values():
             card.set_kindle_connected(connected)
 
         self._refresh_items_existing_on_kindle()
+        self._update_view_tabs()
         self._update_kindle_strip_buttons()
 
     def _refresh_items_existing_on_kindle(self) -> None:
