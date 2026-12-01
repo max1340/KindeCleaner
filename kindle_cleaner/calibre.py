@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
 from kindle_cleaner.errors import classify_calibre_error
@@ -15,6 +17,8 @@ from kindle_cleaner.paths import get_executable_dir
 logger = get_logger()
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+_DETACHED_PROCESS = 0x00000008
+_CREATE_NEW_PROCESS_GROUP = 0x00000200
 
 
 def _registry_calibre_candidates() -> list[Path]:
@@ -146,6 +150,111 @@ def find_ebook_meta(ebook_convert_path: Path) -> Path | None:
         return candidate
     from_path = shutil.which("ebook-meta")
     return Path(from_path) if from_path else None
+
+
+def find_ebook_viewer(ebook_convert_path: Path | None = None) -> Path | None:
+    """Find Calibre's ebook-viewer.exe sibling to ebook-convert.exe or on PATH."""
+    conv = ebook_convert_path or find_ebook_convert()
+    if conv is not None:
+        candidate = conv.parent / "ebook-viewer.exe"
+        if candidate.is_file():
+            return candidate
+    from_path = shutil.which("ebook-viewer") or shutil.which("ebook-viewer.exe")
+    if from_path:
+        p = Path(from_path)
+        if p.is_file():
+            return p
+    return None
+
+
+def _get_preview_cache_dir() -> Path:
+    return Path(tempfile.gettempdir()) / "KindleCleaner_preview"
+
+
+def cleanup_preview_cache() -> None:
+    """Best-effort cleanup of temporary e-book preview copies from earlier sessions."""
+    preview_dir = _get_preview_cache_dir()
+    if not preview_dir.is_dir():
+        return
+    try:
+        for entry in preview_dir.iterdir():
+            if entry.is_file():
+                try:
+                    entry.unlink()
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
+def _stage_preview_copy(book_path: Path) -> Path:
+    """Copy book_path into TEMP so viewing never locks local outputs or Kindle USB drives."""
+    preview_dir = _get_preview_cache_dir()
+    preview_dir.mkdir(parents=True, exist_ok=True)
+    stem = book_path.stem or "book"
+    suffix = book_path.suffix
+    counter = 0
+    while True:
+        name = f"{stem}{suffix}" if counter == 0 else f"{stem} ({counter}){suffix}"
+        dest = preview_dir / name
+        try:
+            shutil.copy2(str(book_path), str(dest))
+            return dest
+        except OSError:
+            counter += 1
+            if counter >= 25:
+                raise
+
+
+def launch_ebook_preview(
+    book_path: Path,
+    ebook_convert_path: Path | None = None,
+    *,
+    use_temp_copy: bool = True,
+) -> bool:
+    """Open book_path in Calibre E-book Viewer (detached, clean env) or default OS viewer."""
+    book_path = Path(book_path)
+    if not book_path.is_file():
+        return False
+
+    target = book_path
+    if use_temp_copy:
+        try:
+            target = _stage_preview_copy(book_path)
+        except OSError:
+            target = book_path
+
+    try:
+        target_str = os.path.normpath(str(target.resolve()))
+    except OSError:
+        target_str = os.path.normpath(str(target))
+
+    viewer = find_ebook_viewer(ebook_convert_path)
+    if viewer is not None:
+        clean_env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith(("_MEI", "_PYI", "TCL_", "TK_", "PYTHON"))
+        }
+        flags = (_DETACHED_PROCESS | _CREATE_NEW_PROCESS_GROUP) if sys.platform == "win32" else 0
+        try:
+            subprocess.Popen(
+                [str(viewer), target_str],
+                env=clean_env,
+                close_fds=True,
+                creationflags=flags,
+            )
+            return True
+        except Exception as exc:
+            logger.debug("ebook-viewer launch failed for %s: %s", target_str, exc)
+
+    if sys.platform == "win32":
+        try:
+            os.startfile(target_str)
+            return True
+        except OSError:
+            return False
+    return False
 
 
 def probe_metadata(

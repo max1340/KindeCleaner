@@ -30,6 +30,7 @@ def _enable_windows_dpi_awareness() -> None:
 _enable_windows_dpi_awareness()
 
 from kindle_cleaner import APP_DISPLAY_NAME, APP_VERSION  # noqa: E402
+from kindle_cleaner.calibre import cleanup_preview_cache  # noqa: E402
 from kindle_cleaner.config import load_settings  # noqa: E402
 from kindle_cleaner.converter import convert_book  # noqa: E402
 from kindle_cleaner.errors import ConversionError  # noqa: E402
@@ -112,6 +113,7 @@ def _run_headless_context_menu(files: list[Path]) -> int:
 def main(argv: list[str] | None = None) -> int:
     logger = setup_logging()
     cleanup_old_executables()
+    cleanup_preview_cache()
     args = list(sys.argv[1:] if argv is None else argv)
 
     if any(arg in ("--version", "-V") for arg in args):

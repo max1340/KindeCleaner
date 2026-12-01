@@ -162,6 +162,21 @@ class QueueCard(ctk.CTkFrame):
             command=self._handle_show_in_folder,
         )
 
+        self._preview_btn = ctk.CTkButton(
+            self._actions_frame,
+            text=t("btn_preview", lang),
+            font=font_tiny(),
+            height=28,
+            width=78,
+            corner_radius=6,
+            fg_color=palette.card,
+            hover_color=palette.accent_soft,
+            text_color=palette.text,
+            border_color=palette.border,
+            border_width=1,
+            command=self._handle_open_file,
+        )
+
         self._more_btn = ctk.CTkButton(
             self._actions_frame,
             text=t("btn_more", lang),
@@ -332,9 +347,15 @@ class QueueCard(ctk.CTkFrame):
             )
         if self.state.output_path is not None:
             menu.add_command(
-                label=t("menu_open_book", lang),
-                command=self._handle_open_file,
+                label=t("menu_show_in_folder", lang),
+                command=self._handle_show_in_folder,
             )
+            if self.state.uncleaned_path is not None and self.state.uncleaned_path.is_file():
+                uncleaned_p = self.state.uncleaned_path
+                menu.add_command(
+                    label=t("menu_preview_uncleaned", lang),
+                    command=lambda p_raw=uncleaned_p: self._on_open_file(p_raw),
+                )
         menu.add_separator()
         menu.add_command(
             label=t("menu_remove_item", lang),
@@ -405,6 +426,7 @@ class QueueCard(ctk.CTkFrame):
         # Action buttons
         for btn in (
             self._kindle_btn,
+            self._preview_btn,
             self._folder_btn,
             self._more_btn,
             self._edit_meta_btn,
@@ -459,7 +481,27 @@ class QueueCard(ctk.CTkFrame):
                     )
                 self._kindle_btn.pack(side="left", padx=(0, 6))
 
-                # Secondary folder button
+                # Secondary preview button when Kindle is connected (folder stays inside 'Ещё…')
+                self._preview_btn.configure(
+                    fg_color=p.card,
+                    hover_color=p.accent_soft,
+                    text_color=p.text,
+                    border_color=p.border,
+                    border_width=1,
+                    font=font_tiny(),
+                )
+                self._preview_btn.pack(side="left", padx=(0, 6))
+            else:
+                # Kindle disconnected: 'Превью' is primary graphite, 'Показать в папке' is secondary
+                self._preview_btn.configure(
+                    fg_color=p.accent,
+                    hover_color=p.accent_hover,
+                    text_color=p.accent_text,
+                    border_width=0,
+                    font=font_tiny_bold(),
+                )
+                self._preview_btn.pack(side="left", padx=(0, 6))
+
                 self._folder_btn.configure(
                     fg_color=p.card,
                     hover_color=p.accent_soft,
@@ -468,17 +510,8 @@ class QueueCard(ctk.CTkFrame):
                     border_width=1,
                     font=font_tiny(),
                 )
-            else:
-                # Kindle disconnected: make "Показать в папке" the primary accent button
-                self._folder_btn.configure(
-                    fg_color=p.accent,
-                    hover_color=p.accent_hover,
-                    text_color=p.accent_text,
-                    border_width=0,
-                    font=font_tiny_bold(),
-                )
+                self._folder_btn.pack(side="left", padx=(0, 6))
 
-            self._folder_btn.pack(side="left", padx=(0, 6))
             self._more_btn.pack(side="left")
             has_actions = True
         elif status == "error":

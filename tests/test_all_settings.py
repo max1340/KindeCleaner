@@ -488,14 +488,16 @@ def test_gui_settings_dialog_walkthrough_and_no_emojis(tmp_path: Path, monkeypat
         _wait_ui(app, 100)
         done_h = card.winfo_height()
 
-        # When Kindle disconnected, primary accent button is 'Показать в папке'
-        assert card._folder_btn.cget("fg_color") == app._palette.accent
+        # When Kindle disconnected, primary accent button is 'Превью' and 'Показать в папке' is secondary
+        assert card._preview_btn.cget("text") == t("btn_preview", "ru")
+        assert card._preview_btn.cget("fg_color") == app._palette.accent
 
-        # When Kindle connected and already_on_kindle=True, primary button reads 'Заменить на Kindle'
+        # When Kindle connected and already_on_kindle=True, primary button reads 'Заменить на Kindle' and 'Превью' is secondary
         st.already_on_kindle = True
         card.set_kindle_connected(True)
         _wait_ui(app, 60)
         assert card._kindle_btn.cget("text") == t("btn_replace_on_kindle", "ru")
+        assert card._preview_btn.cget("fg_color") == app._palette.card
 
         assert converting_h <= waiting_h + int(24 * scale), f"converting={converting_h} vs waiting={waiting_h}"
         assert converting_h <= done_h + int(24 * scale), f"converting={converting_h} vs done={done_h}"

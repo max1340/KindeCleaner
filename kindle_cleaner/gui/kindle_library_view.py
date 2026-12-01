@@ -444,10 +444,10 @@ class KindleLibraryView(ctk.CTkFrame):
 
             ctk.CTkButton(
                 actions,
-                text=t("btn_open_file", lang),
+                text=t("btn_preview", lang),
                 font=font_tiny(),
                 height=28,
-                width=76,
+                width=80,
                 corner_radius=6,
                 fg_color=p.accent_soft,
                 hover_color=p.border,

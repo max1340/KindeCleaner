@@ -82,3 +82,38 @@ def test_error_classification_russian_messages() -> None:
     assert isinstance(classify_calibre_error(1, "OSError: [Errno 28] No space left on device"), DiskSpaceError)
     assert isinstance(classify_calibre_error(1, "PermissionError: [WinError 5] Access is denied"), AccessDeniedError)
     assert isinstance(classify_calibre_error(1, "zipfile.BadZipFile: File is not a zip file"), CorruptFileError)
+
+
+def test_find_ebook_viewer_and_launch_preview_uses_temp_copy_and_clean_env(monkeypatch, tmp_path: Path) -> None:
+    calibre_dir = tmp_path / "Calibre2"
+    calibre_dir.mkdir()
+    fake_conv = calibre_dir / "ebook-convert.exe"
+    fake_viewer = calibre_dir / "ebook-viewer.exe"
+    fake_conv.write_text("conv", encoding="utf-8")
+    fake_viewer.write_text("viewer", encoding="utf-8")
+
+    assert calibre.find_ebook_viewer(fake_conv) == fake_viewer
+
+    book_src = tmp_path / "Test Book.azw3"
+    book_src.write_bytes(b"BOOKMOBI_DATA")
+
+    monkeypatch.setattr(calibre.tempfile, "tempdir", str(tmp_path / "tmp"))
+    monkeypatch.setenv("_MEIPASS2", "C:\\fake_mei")
+    monkeypatch.setenv("TCL_LIBRARY", "C:\\fake_tcl")
+
+    popen_calls: list[tuple[list[str], dict]] = []
+
+    def _fake_popen(cmd, **kwargs):
+        popen_calls.append((cmd, kwargs))
+
+    monkeypatch.setattr(calibre.subprocess, "Popen", _fake_popen)
+    ok = calibre.launch_ebook_preview(book_src, ebook_convert_path=fake_conv, use_temp_copy=True)
+    assert ok is True
+    assert len(popen_calls) == 1
+    cmd, kwargs = popen_calls[0]
+    assert cmd[0] == str(fake_viewer)
+    staged_path = Path(cmd[1])
+    assert staged_path.resolve() != book_src.resolve()
+    assert staged_path.read_bytes() == b"BOOKMOBI_DATA"
+    assert "_MEIPASS2" not in kwargs["env"]
+    assert "TCL_LIBRARY" not in kwargs["env"]

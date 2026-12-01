@@ -276,6 +276,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "menu_reconvert_profile": "Сменить чистку и переконвертировать",
         "menu_profile_current": "{label} (сейчас)",
         "toast_reconvert_started": "Переконвертация с режимом «{profile}»",
+        # Book preview (Calibre E-book Viewer)
+        "btn_preview": "Превью",
+        "menu_show_in_folder": "Показать в папке",
+        "menu_preview_uncleaned": "Превью версии без чистки",
+        "toast_preview_opening": "Открываем превью книги в Calibre…",
     }
 }
 

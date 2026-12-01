@@ -19,7 +19,12 @@ from tkinter import filedialog
 import customtkinter as ctk
 from tkinterdnd2 import DND_FILES, TkinterDnD
 
-from kindle_cleaner.calibre import find_ebook_convert, find_ebook_meta, probe_metadata
+from kindle_cleaner.calibre import (
+    find_ebook_convert,
+    find_ebook_meta,
+    launch_ebook_preview,
+    probe_metadata,
+)
 from kindle_cleaner.config import AppSettings, load_settings, save_settings
 from kindle_cleaner.converter import (
     ConversionResult,
@@ -1687,22 +1692,10 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
         if not path.is_file():
             self.show_toast(t("err_file_not_found", self._lang, name=path.name), kind="warning")
             return
-        try:
-            norm_path = os.path.normpath(str(path.resolve()))
-        except OSError:
-            norm_path = os.path.normpath(str(path))
-        try:
-            os.startfile(norm_path)
-        except OSError:
-            if self._calibre_path is not None:
-                viewer = self._calibre_path.parent / "ebook-viewer.exe"
-                if viewer.is_file():
-                    try:
-                        subprocess.Popen([str(viewer), norm_path])
-                        return
-                    except Exception:
-                        pass
-            reveal_in_explorer(path)
+        if launch_ebook_preview(path, ebook_convert_path=self._calibre_path, use_temp_copy=True):
+            self.show_toast(t("toast_preview_opening", self._lang), kind="info", duration_ms=2000)
+            return
+        reveal_in_explorer(path)
 
     def show_toast(self, message: str, kind: str = "info", duration_ms: int = 3000) -> None:
         p = self._palette
