@@ -50,6 +50,8 @@ a = Analysis(
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
+VERSION_FILE = ROOT_DIR / "build" / "version_info.txt"
+
 exe = EXE(
     pyz,
     a.scripts,
@@ -61,7 +63,7 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,
@@ -70,5 +72,6 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    version=str(VERSION_FILE) if VERSION_FILE.is_file() else None,
     icon=str(ROOT_DIR / "assets" / "app.ico"),
 )

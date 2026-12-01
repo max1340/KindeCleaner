@@ -118,6 +118,8 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
         self._dup_dialog_open = False
         self._closing = False
         self._available_update: UpdateInfo | None = None
+        self._update_dialog: UpdateDialog | None = None
+        self._auto_prompted_update_version: str | None = None
         self._calibre_path: Path | None = find_ebook_convert()
         self._calibre_dialog: CalibreMissingDialog | None = None
         self._pending_files_after_calibre: list[Path] = []
@@ -970,7 +972,7 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
                         else:
                             self.show_toast(str(ev[3]), kind="warning", duration_ms=4500)
                     elif kind == "update_available":
-                        self._set_available_update(ev[2])
+                        self._set_available_update(ev[2], auto_popup=True)
                     continue
                 if state is None or card is None:
                     continue
@@ -1785,18 +1787,51 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
 
         threading.Thread(target=_worker, daemon=True, name="ota_check").start()
 
-    def _set_available_update(self, info: UpdateInfo | None) -> None:
+    def _set_available_update(self, info: UpdateInfo | None, *, auto_popup: bool = False) -> None:
         self._available_update = info
         if info is not None:
             self._update_btn.configure(text=t("btn_update_available", self._lang, version=info.version))
             self._update_btn.grid(row=0, column=0, sticky="e", padx=(0, 8))
+            if auto_popup and self._auto_prompted_update_version != info.version:
+                self._maybe_auto_open_update_dialog(info.version)
         else:
             self._update_btn.grid_remove()
+
+    def _has_open_modal_toplevel(self) -> bool:
+        for child in self.winfo_children():
+            if isinstance(child, tk.Toplevel):
+                try:
+                    if child.winfo_exists():
+                        return True
+                except Exception:
+                    continue
+        return False
+
+    def _maybe_auto_open_update_dialog(self, expected_version: str) -> None:
+        if self._closing or self._available_update is None:
+            return
+        if self._available_update.version != expected_version:
+            return
+        if self._auto_prompted_update_version == expected_version:
+            return
+        if self._has_open_modal_toplevel():
+            self.after(1500, lambda v=expected_version: self._maybe_auto_open_update_dialog(v))
+            return
+        self._auto_prompted_update_version = expected_version
+        self._open_update_dialog()
 
     def _open_update_dialog(self) -> None:
         if self._available_update is None:
             return
-        UpdateDialog(
+        if self._update_dialog is not None:
+            try:
+                if self._update_dialog.winfo_exists():
+                    self._update_dialog.lift()
+                    self._update_dialog.focus_force()
+                    return
+            except Exception:
+                self._update_dialog = None
+        self._update_dialog = UpdateDialog(
             self,
             self._palette,
             self._lang,

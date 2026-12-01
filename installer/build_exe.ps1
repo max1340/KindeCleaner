@@ -13,9 +13,11 @@ if (-not (Test-Path $Python)) {
     throw "Virtual environment not found at $RootDir\.venv"
 }
 
-Write-Host "[1/3] Generating app icon..." -ForegroundColor Cyan
+Write-Host "[1/3] Generating app icon and Windows version info..." -ForegroundColor Cyan
 & $Python "assets\generate_icon.py"
 if ($LASTEXITCODE -ne 0) { throw "generate_icon.py failed with exit code $LASTEXITCODE" }
+& $Python "installer\generate_version_info.py"
+if ($LASTEXITCODE -ne 0) { throw "generate_version_info.py failed with exit code $LASTEXITCODE" }
 
 Write-Host "[2/3] Running unit & integration tests..." -ForegroundColor Cyan
 & $Pytest -v

@@ -263,10 +263,9 @@ def test_gui_settings_dialog_walkthrough_and_no_emojis(tmp_path: Path, monkeypat
     from kindle_cleaner.gui.settings_dialog import SettingsDialog
     from kindle_cleaner.updater import UpdateInfo
 
+    monkeypatch.setattr(KindleCleanerApp, "_show_calibre_missing_dialog", lambda _self: None)
     app = KindleCleanerApp()
     app.update()
-    # Close Calibre missing dialog if scheduled
-    app._show_calibre_missing_dialog = lambda: None  # type: ignore[method-assign]
 
     try:
         # 0. Verify empty state: DropZone is expanded hero, queue & empty counter hidden, auto-send hidden when disconnected
@@ -418,20 +417,21 @@ def test_gui_settings_dialog_walkthrough_and_no_emojis(tmp_path: Path, monkeypat
             sha256="0" * 64,
             html_url="https://github.com/max1340/KindeCleaner/releases/tag/v1.2.0",
         )
-        app._set_available_update(fake_update)
-        assert app._update_btn.cget("text") == t("btn_update_available", "ru", version="1.2.0")
-        upd_dlg = UpdateDialog(
-            app,
-            app._palette,
-            "ru",
-            update_info=fake_update,
-            has_active_conversions=app._has_active_conversions,
-            on_restart_ready=lambda: None,
-        )
+        app._set_available_update(fake_update, auto_popup=True)
         _wait_ui(app, 120)
-        changelog_text = upd_dlg._changelog_box.get("1.0", "end").strip()
+        assert app._update_btn.cget("text") == t("btn_update_available", "ru", version="1.2.0")
+        assert app._update_btn.winfo_ismapped()
+        assert app._update_dialog is not None and app._update_dialog.winfo_exists()
+        changelog_text = app._update_dialog._changelog_box.get("1.0", "end").strip()
         assert "Улучшена склейка диалогов" in changelog_text
-        upd_dlg.destroy()
+        app._update_dialog.destroy()
+        app.update()
+        assert app._update_btn.winfo_ismapped()
+
+        # Calling again with auto_popup=True for the same version must NOT re-open the dialog
+        app._set_available_update(fake_update, auto_popup=True)
+        _wait_ui(app, 60)
+        assert app._update_dialog is None or not app._update_dialog.winfo_exists()
         app._set_available_update(None)
         app.update()
 
