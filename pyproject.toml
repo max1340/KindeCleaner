@@ -1,0 +1,11 @@
+[project]
+name = "kindle-cleaner"
+version = "1.0.0"
+description = "Simple Windows 11 app to convert and clean e-books to AZW3 for Kindle using Calibre"
+readme = "README.md"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
