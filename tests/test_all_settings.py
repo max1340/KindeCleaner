@@ -559,7 +559,8 @@ def test_gui_settings_dialog_walkthrough_and_no_emojis(tmp_path: Path, monkeypat
             free_bytes=4_000_000_000,
             total_bytes=8_000_000_000,
         )
-        # Prevent background thread from racing our synchronous scan assertion
+        # Prevent periodic background _poll_kindle_device from overwriting mock_dev with None
+        monkeypatch.setattr("kindle_cleaner.gui.app.detect_kindle", lambda **_kw: mock_dev)
         app._lib_scan_in_flight = True
         app._apply_kindle_device_state(mock_dev)
         app._lib_scan_in_flight = False
@@ -602,6 +603,7 @@ def test_gui_settings_dialog_walkthrough_and_no_emojis(tmp_path: Path, monkeypat
         assert app._library_view.sort_mode == "author"
 
         # Disconnecting returns automatically to 'convert' and hides switcher
+        monkeypatch.setattr("kindle_cleaner.gui.app.detect_kindle", lambda **_kw: None)
         app._apply_kindle_device_state(None)
         _wait_ui(app, 80)
         assert app._active_view == "convert"
