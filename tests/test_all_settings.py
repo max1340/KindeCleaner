@@ -610,6 +610,31 @@ def test_gui_settings_dialog_walkthrough_and_no_emojis(tmp_path: Path, monkeypat
         assert app._active_view == "convert"
         assert not app._view_bar.winfo_ismapped()
         assert not app._library_view.winfo_ismapped()
+
+        # 7d. Changing cleaning level shows reconvert banner and allows re-converting in-place
+        assert not app._reconvert_banner.winfo_ismapped()
+        app._profile_selector._buttons_dict[normal_lbl].invoke()
+        _wait_ui(app, 80)
+        assert app._reconvert_banner.winfo_ismapped()
+        assert app._reconvert_all_btn.cget("text") == t("btn_reconvert_one", "ru")
+
+        app._profile_selector._buttons_dict[mild_lbl].invoke()
+        _wait_ui(app, 80)
+        assert not app._reconvert_banner.winfo_ismapped()
+
+        submitted_jobs: list[tuple] = []
+        orig_submit = app._executor.submit
+        monkeypatch.setattr(app._executor, "submit", lambda *a, **kw: submitted_jobs.append((a, kw)))
+        st.sent_to_kindle = True
+        app._calibre_path = Path(r"C:\Program Files\Calibre2\ebook-convert.exe")
+        app._reconvert_item("card1", "normal")
+        assert st.profile == "normal"
+        assert st.status == "waiting"
+        assert st.sent_to_kindle is False
+        assert len(submitted_jobs) == 1
+        assert submitted_jobs[0][0][3] == "normal"
+        st.status = "done"
+        monkeypatch.setattr(app._executor, "submit", orig_submit)
     finally:
         app.shutdown()
 

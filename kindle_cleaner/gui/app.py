@@ -247,7 +247,8 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
         self._main_column.grid_rowconfigure(1, weight=1)
         self._main_column.grid_rowconfigure(2, weight=0, minsize=0)
         self._main_column.grid_rowconfigure(3, weight=0, minsize=0)
-        self._main_column.grid_rowconfigure(4, weight=0, minsize=52)
+        self._main_column.grid_rowconfigure(4, weight=0, minsize=0)
+        self._main_column.grid_rowconfigure(5, weight=0, minsize=52)
 
         # 0. Contextual view switcher bar (shown only while a Kindle is connected)
         self._view_bar = ctk.CTkFrame(self._main_column, fg_color="transparent")
@@ -386,6 +387,37 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
             command=self._clear_completed,
         )
 
+        # 2b. Contextual profile mismatch banner (shown when active profile differs from queued books)
+        self._reconvert_banner = ctk.CTkFrame(
+            self._main_column,
+            fg_color=p.accent_soft,
+            border_color=p.border,
+            border_width=1,
+            corner_radius=10,
+        )
+        self._reconvert_banner.grid_columnconfigure(0, weight=1)
+        self._reconvert_banner_label = ctk.CTkLabel(
+            self._reconvert_banner,
+            text="",
+            font=font_small(),
+            text_color=p.text,
+            anchor="w",
+        )
+        self._reconvert_banner_label.grid(row=0, column=0, sticky="ew", padx=(12, 8), pady=8)
+
+        self._reconvert_all_btn = ctk.CTkButton(
+            self._reconvert_banner,
+            text=t("btn_reconvert_one", lang),
+            font=font_small_bold(),
+            height=30,
+            corner_radius=7,
+            fg_color=p.accent,
+            hover_color=p.accent_hover,
+            text_color=p.accent_text,
+            command=self._reconvert_mismatched_items,
+        )
+        self._reconvert_all_btn.grid(row=0, column=1, sticky="e", padx=(0, 10), pady=6)
+
         # 3. Scrollable queue container (hidden until >= 1 book is queued)
         self._queue_container = ctk.CTkFrame(
             self._main_column,
@@ -420,7 +452,7 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
 
         # 4. Single unified bottom footer (Kindle cluster | counter | Настройки)
         footer = ctk.CTkFrame(self._main_column, fg_color="transparent")
-        footer.grid(row=4, column=0, sticky="ew", padx=0, pady=(4, 18))
+        footer.grid(row=5, column=0, sticky="ew", padx=0, pady=(4, 18))
         footer.grid_columnconfigure(1, weight=1)
 
         kindle_cluster = ctk.CTkFrame(footer, fg_color="transparent")
@@ -627,8 +659,8 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
             else:
                 expanded.append(p)
 
-        existing_paths = {
-            os.path.normcase(str(item.source_path.resolve()))
+        existing_by_norm = {
+            os.path.normcase(str(item.source_path.resolve())): item
             for item in self._items.values()
         }
 
@@ -644,24 +676,31 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
                 continue
 
             norm = os.path.normcase(str(path.resolve()))
-            if norm in existing_paths:
-                self.show_toast(t("toast_duplicate", self._lang, name=path.name), kind="warning")
+            existing_item = existing_by_norm.get(norm)
+            if existing_item is not None:
+                active_prof = self._active_profile()
+                if existing_item.status in ("done", "error") and existing_item.profile != active_prof:
+                    self._reconvert_item(existing_item.item_id, active_prof)
+                else:
+                    self.show_toast(t("toast_duplicate", self._lang, name=path.name), kind="warning")
                 continue
-            existing_paths.add(norm)
 
             if path.suffix.lower() == ".pdf":
                 self.show_toast(t("toast_pdf_notice", self._lang), kind="warning")
 
+            profile = self._active_profile()
             item_id = uuid.uuid4().hex
             parsed_author, parsed_title = parse_author_title_from_filename(path)
             state = QueueItemState(
                 item_id=item_id,
                 source_path=path,
                 status="waiting",
+                profile=profile,
                 title=parsed_title,
                 author=parsed_author or "",
                 rename_output=False,
             )
+            existing_by_norm[norm] = state
             self._items[item_id] = state
             card = QueueCard(
                 self._queue_scroll,
@@ -675,12 +714,12 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
                 on_edit_meta=self._open_edit_metadata,
                 on_send_to_kindle=self._start_send_to_kindle,
                 kindle_connected=(self._kindle_device is not None),
+                on_reconvert=self._reconvert_item,
             )
             card.pack(fill="x", padx=6, pady=5)
             self._cards[item_id] = card
             added_any = True
 
-            profile = self._active_profile()
             effective_rules = self._settings.get_effective_rules(profile)
             out_dir = self._settings.resolve_output_dir(path)
             keep_raw = self._settings.keep_uncleaned_copy
@@ -699,6 +738,62 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
 
         if added_any:
             self._refresh_empty_and_counter()
+
+    def _mismatched_reconvert_ids(self) -> list[str]:
+        active = self._active_profile()
+        return [
+            iid
+            for iid, st in self._items.items()
+            if st.status in ("done", "error") and not st.sending_to_kindle and st.profile != active
+        ]
+
+    def _reconvert_item(self, item_id: str, new_profile: str | None = None) -> None:
+        state = self._items.get(item_id)
+        card = self._cards.get(item_id)
+        if state is None or card is None:
+            return
+        if state.status in ("waiting", "converting") or state.sending_to_kindle:
+            return
+
+        if self._calibre_path is None:
+            self._calibre_path = find_ebook_convert()
+            if self._calibre_path is None:
+                self._show_calibre_missing_dialog()
+                return
+
+        target_profile = new_profile or self._active_profile()
+        state.profile = target_profile
+        state.status = "waiting"
+        state.error_message = ""
+        state.sent_to_kindle = False
+        state.uncleaned_path = None
+        card.refresh_state()
+        self._refresh_empty_and_counter()
+
+        effective_rules = self._settings.get_effective_rules(target_profile)
+        out_dir = self._settings.resolve_output_dir(state.source_path)
+        keep_raw = self._settings.keep_uncleaned_copy
+        calibre_exe = self._calibre_path
+        self._executor.submit(
+            self._worker_convert,
+            item_id,
+            state.source_path,
+            target_profile,
+            effective_rules,
+            out_dir,
+            keep_raw,
+            calibre_exe,
+        )
+
+    def _reconvert_mismatched_items(self) -> None:
+        ids = self._mismatched_reconvert_ids()
+        if not ids:
+            return
+        active = self._active_profile()
+        for iid in ids:
+            self._reconvert_item(iid, active)
+        prof_label = self._profile_id_to_label.get(active, t("profile_mild", self._lang))
+        self.show_toast(t("toast_reconvert_started", self._lang, profile=prof_label), kind="info")
 
     def _worker_convert(
         self,
@@ -1036,32 +1131,52 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
         total = len(self._items)
         done = sum(1 for st in self._items.values() if st.status == "done")
         finished = sum(1 for st in self._items.values() if st.status in ("done", "error"))
+        mismatched = self._mismatched_reconvert_ids()
 
         if self._active_view == "library" and self._kindle_device is not None:
             self._drop_zone.grid_remove()
             self._profile_bar.grid_remove()
+            self._reconvert_banner.grid_remove()
             self._queue_container.grid_remove()
             self._main_column.grid_rowconfigure(1, weight=1, minsize=180)
             self._main_column.grid_rowconfigure(2, weight=0, minsize=0)
             self._main_column.grid_rowconfigure(3, weight=0, minsize=0)
-            self._library_view.grid(row=1, column=0, rowspan=3, sticky="nsew", padx=0, pady=(6, 8))
+            self._main_column.grid_rowconfigure(4, weight=0, minsize=0)
+            self._library_view.grid(row=1, column=0, rowspan=4, sticky="nsew", padx=0, pady=(6, 8))
             self._counter_label.grid_remove()
         else:
             self._library_view.grid_remove()
             self._profile_bar.grid(row=2, column=0, sticky="ew", padx=0, pady=(0, 12))
             if total == 0:
+                self._reconvert_banner.grid_remove()
                 self._queue_container.grid_remove()
                 self._main_column.grid_rowconfigure(3, weight=0, minsize=0)
+                self._main_column.grid_rowconfigure(4, weight=0, minsize=0)
                 self._main_column.grid_rowconfigure(1, weight=1)
                 self._drop_zone.set_compact(False)
                 self._drop_zone.grid(row=1, column=0, sticky="nsew", padx=0, pady=(14, 12))
                 self._counter_label.grid_remove()
             else:
                 self._main_column.grid_rowconfigure(1, weight=0)
-                self._main_column.grid_rowconfigure(3, weight=1, minsize=180)
+                self._main_column.grid_rowconfigure(3, weight=0, minsize=0)
+                self._main_column.grid_rowconfigure(4, weight=1, minsize=180)
                 self._drop_zone.set_compact(True)
                 self._drop_zone.grid(row=1, column=0, sticky="ew", padx=0, pady=(14, 10))
-                self._queue_container.grid(row=3, column=0, sticky="nsew", padx=0, pady=(0, 8))
+                if mismatched:
+                    active_prof = self._active_profile()
+                    prof_label = self._profile_id_to_label.get(active_prof, t("profile_mild", self._lang))
+                    if len(mismatched) == 1 and total == 1:
+                        banner_txt = t("reconvert_banner_one", self._lang, profile=prof_label)
+                        btn_txt = t("btn_reconvert_one", self._lang)
+                    else:
+                        banner_txt = t("reconvert_banner_many", self._lang, profile=prof_label, count=len(mismatched))
+                        btn_txt = t("btn_reconvert_many", self._lang, count=len(mismatched))
+                    self._reconvert_banner_label.configure(text=banner_txt)
+                    self._reconvert_all_btn.configure(text=btn_txt)
+                    self._reconvert_banner.grid(row=3, column=0, sticky="ew", padx=0, pady=(0, 8))
+                else:
+                    self._reconvert_banner.grid_remove()
+                self._queue_container.grid(row=4, column=0, sticky="nsew", padx=0, pady=(0, 8))
                 self._counter_label.configure(text=t("counter_text", self._lang, done=done, total=total))
                 self._counter_label.grid(row=0, column=1)
                 self.after(20, self._sync_queue_scrollbar)
@@ -1173,6 +1288,7 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
     def _on_profile_changed(self, _label: str) -> None:
         self._settings.default_profile = self._active_profile()
         save_settings(self._settings)
+        self._refresh_empty_and_counter()
 
     # ------------------------------------------------------------------
     # Kindle Device Integration (USB + MTP)

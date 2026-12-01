@@ -9,6 +9,7 @@ from pathlib import Path
 from kindle_cleaner.metadata import generate_fallback_cover, parse_author_title_from_filename
 from kindle_cleaner.paths import (
     MAX_SAFE_WINDOWS_PATH,
+    build_named_output_path,
     build_unique_output_path,
     get_format_label,
     is_azw3_file,
@@ -41,6 +42,10 @@ def test_unique_output_path_never_overwrites(tmp_path: Path) -> None:
 
     out3 = build_unique_output_path(src)
     assert out3 == tmp_path / "Книга с пробелами (2).azw3"
+
+    # overwrite=True must target exact clean path without creating (1)/(2) copies
+    out_overwrite = build_named_output_path(src, None, overwrite=True)
+    assert out_overwrite == tmp_path / "Книга с пробелами.azw3"
 
 
 def test_long_filename_is_clamped_safely(tmp_path: Path) -> None:

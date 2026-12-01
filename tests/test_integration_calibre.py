@@ -65,6 +65,19 @@ def test_end_to_end_html_normal_profile(tmp_path: Path) -> None:
     assert res.output_path.stat().st_size > 2000
 
 
+@pytest.mark.skipif(CALIBRE_EXE is None, reason="Calibre ebook-convert.exe not installed")
+def test_reconvert_same_source_overwrites_without_numbered_copies(tmp_path: Path) -> None:
+    src = tmp_path / "Антон Чехов - Хамелеон.txt"
+    src.write_text("Через базарную площадь шёл полицейский надзиратель Очумелов.", encoding="utf-8")
+
+    res1 = convert_book(src, profile="mild", output_dir=tmp_path, ebook_convert_path=CALIBRE_EXE)
+    res2 = convert_book(src, profile="normal", output_dir=tmp_path, ebook_convert_path=CALIBRE_EXE)
+
+    assert res1.output_path == res2.output_path
+    assert res2.output_path.name == "Антон Чехов - Хамелеон.azw3"
+    assert len(list(tmp_path.glob("*.azw3"))) == 1
+
+
 def test_rejects_azw3_and_unsupported(tmp_path: Path) -> None:
     azw = tmp_path / "already.azw3"
     azw.write_bytes(b"AZW3")

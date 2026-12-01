@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import tempfile
@@ -264,6 +265,53 @@ def _run_ebook_convert(
         raise classify_calibre_error(proc.returncode or 1, output, source_path)
 
 
+def _atomic_install_output(
+    src_tmp: Path,
+    desired_dst: Path,
+    *,
+    source_path: Path,
+    custom_stem: str | None,
+    output_dir: Path | None,
+    suffix_tag: str = "",
+) -> Path:
+    """Atomically install converted .azw3 to desired_dst, falling back if target is locked."""
+    desired_dst.parent.mkdir(parents=True, exist_ok=True)
+    part_path = desired_dst.with_name(f".{desired_dst.name}.part")
+    try:
+        shutil.copy2(str(src_tmp), str(part_path))
+        try:
+            os.replace(part_path, desired_dst)
+            return desired_dst
+        except PermissionError as exc:
+            logger.warning("Target %s is locked (%s); saving numbered copy instead", desired_dst, exc)
+            try:
+                if part_path.exists():
+                    part_path.unlink()
+            except OSError:
+                pass
+            fallback = build_named_output_path(
+                source_path,
+                custom_stem,
+                output_dir=output_dir,
+                suffix_tag=suffix_tag,
+                ext=".azw3",
+                overwrite=False,
+            )
+            shutil.move(str(src_tmp), str(fallback))
+            return fallback
+    finally:
+        try:
+            if part_path.exists():
+                part_path.unlink()
+        except OSError:
+            pass
+        try:
+            if src_tmp.exists():
+                src_tmp.unlink()
+        except OSError:
+            pass
+
+
 def convert_book(
     source_path: Path,
     *,
@@ -277,6 +325,7 @@ def convert_book(
     custom_title: str | None = None,
     custom_author: str | None = None,
     custom_output_stem: str | None = None,
+    overwrite: bool = True,
 ) -> ConversionResult:
     """Convert a book to AZW3 with cleaning rules, never modifying the source file."""
     source_path = Path(source_path)
@@ -318,6 +367,7 @@ def convert_book(
         custom_output_stem,
         output_dir=output_dir,
         ext=".azw3",
+        overwrite=overwrite,
     )
     warnings: list[str] = []
     if source_ext == ".pdf":
@@ -443,7 +493,13 @@ def convert_book(
         if not tmp_azw3.is_file():
             raise ConversionError(t("err_unknown", name=source_path.name), "output.azw3 not created")
 
-        shutil.move(str(tmp_azw3), str(final_output))
+        final_output = _atomic_install_output(
+            tmp_azw3,
+            final_output,
+            source_path=source_path,
+            custom_stem=custom_output_stem,
+            output_dir=output_dir,
+        )
 
         # Optional Compare mode: also keep an uncleaned copy alongside
         uncleaned_output: Path | None = None
@@ -454,6 +510,7 @@ def convert_book(
                 output_dir=output_dir,
                 suffix_tag=" (без чистки)",
                 ext=".azw3",
+                overwrite=overwrite,
             )
             tmp_raw_azw3 = tmp_dir / "raw.azw3"
             raw_args = build_calibre_args(
@@ -472,7 +529,14 @@ def convert_book(
             )
             _run_ebook_convert(calibre_exe, raw_args, source_path, cancel_event)
             if tmp_raw_azw3.is_file():
-                shutil.move(str(tmp_raw_azw3), str(uncleaned_output))
+                uncleaned_output = _atomic_install_output(
+                    tmp_raw_azw3,
+                    uncleaned_output,
+                    source_path=source_path,
+                    custom_stem=custom_output_stem,
+                    output_dir=output_dir,
+                    suffix_tag=" (без чистки)",
+                )
 
     return ConversionResult(
         source_path=source_path,
@@ -553,9 +617,10 @@ def update_converted_book_metadata(
                 output_dir=target_dir,
                 ext=".azw3",
                 exclude_existing=output_path,
+                overwrite=True,
             )
-            if desired_output != output_path:
-                shutil.move(str(output_path), str(desired_output))
+            if os.path.normcase(str(desired_output.resolve())) != os.path.normcase(str(output_path.resolve())):
+                os.replace(output_path, desired_output)
                 new_output_path = desired_output
 
             if uncleaned_path is not None and uncleaned_path.is_file():
@@ -566,9 +631,10 @@ def update_converted_book_metadata(
                     suffix_tag=" (без чистки)",
                     ext=".azw3",
                     exclude_existing=uncleaned_path,
+                    overwrite=True,
                 )
-                if desired_uncleaned != uncleaned_path:
-                    shutil.move(str(uncleaned_path), str(desired_uncleaned))
+                if os.path.normcase(str(desired_uncleaned.resolve())) != os.path.normcase(str(uncleaned_path.resolve())):
+                    os.replace(uncleaned_path, desired_uncleaned)
                     new_uncleaned_path = desired_uncleaned
 
     return ConversionResult(

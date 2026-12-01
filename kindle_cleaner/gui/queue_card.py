@@ -19,6 +19,7 @@ from kindle_cleaner.gui.theme import (
 )
 from kindle_cleaner.i18n import t
 from kindle_cleaner.paths import ellipsize_middle_or_end, format_file_size, get_format_label
+from kindle_cleaner.rules import PROFILE_IDS
 
 
 @dataclass
@@ -26,6 +27,7 @@ class QueueItemState:
     item_id: str
     source_path: Path
     status: str = "waiting"  # "waiting" | "converting" | "done" | "error"
+    profile: str = "mild"
     output_path: Path | None = None
     uncleaned_path: Path | None = None
     error_message: str = ""
@@ -58,6 +60,7 @@ class QueueCard(ctk.CTkFrame):
         on_edit_meta: Callable[[str], None],
         on_send_to_kindle: Callable[[str], None],
         kindle_connected: bool = False,
+        on_reconvert: Callable[[str, str | None], None] | None = None,
     ) -> None:
         super().__init__(
             master,
@@ -78,6 +81,7 @@ class QueueCard(ctk.CTkFrame):
         self._on_open_file = on_open_file
         self._on_edit_meta = on_edit_meta
         self._on_send_to_kindle = on_send_to_kindle
+        self._on_reconvert = on_reconvert
 
         self.grid_columnconfigure(1, weight=1)
 
@@ -201,6 +205,19 @@ class QueueCard(ctk.CTkFrame):
             command=lambda: self._on_remove(self.state.item_id),
         )
 
+        self._retry_btn = ctk.CTkButton(
+            self._actions_frame,
+            text=t("btn_retry", lang),
+            font=font_tiny(),
+            width=84,
+            height=28,
+            corner_radius=6,
+            fg_color=palette.accent_soft,
+            hover_color=palette.border,
+            text_color=palette.text,
+            command=lambda: self._on_reconvert(self.state.item_id, None) if self._on_reconvert else None,
+        )
+
         # Slim indeterminate progress bar during conversion
         self._progress = ctk.CTkProgressBar(
             self,
@@ -289,6 +306,30 @@ class QueueCard(ctk.CTkFrame):
             label=t("menu_edit_meta", lang),
             command=lambda: self._on_edit_meta(self.state.item_id),
         )
+        if self._on_reconvert is not None:
+            reconvert_sub = tk.Menu(
+                menu,
+                tearoff=False,
+                bg=p.card,
+                fg=p.text,
+                activebackground=p.accent_soft,
+                activeforeground=p.text,
+                font=(resolve_ui_font_family(), 10),
+                bd=1,
+                relief="solid",
+            )
+            for pid in PROFILE_IDS:
+                lbl = t(f"profile_{pid}", lang)
+                if pid == self.state.profile:
+                    lbl = t("menu_profile_current", lang, label=lbl)
+                reconvert_sub.add_command(
+                    label=lbl,
+                    command=lambda chosen_pid=pid: self._on_reconvert(self.state.item_id, chosen_pid),
+                )
+            menu.add_cascade(
+                label=t("menu_reconvert_profile", lang),
+                menu=reconvert_sub,
+            )
         if self.state.output_path is not None:
             menu.add_command(
                 label=t("menu_open_book", lang),
@@ -362,7 +403,14 @@ class QueueCard(ctk.CTkFrame):
             self._progress.grid_forget()
 
         # Action buttons
-        for btn in (self._kindle_btn, self._folder_btn, self._more_btn, self._edit_meta_btn, self._remove_btn):
+        for btn in (
+            self._kindle_btn,
+            self._folder_btn,
+            self._more_btn,
+            self._edit_meta_btn,
+            self._retry_btn,
+            self._remove_btn,
+        ):
             btn.pack_forget()
 
         has_actions = False
@@ -434,6 +482,8 @@ class QueueCard(ctk.CTkFrame):
             self._more_btn.pack(side="left")
             has_actions = True
         elif status == "error":
+            if self._on_reconvert is not None:
+                self._retry_btn.pack(side="left", padx=(0, 6))
             self._remove_btn.pack(side="left")
             has_actions = True
 
@@ -442,7 +492,7 @@ class QueueCard(ctk.CTkFrame):
         else:
             self._actions_frame.grid_remove()
 
-        # Author + size + notes line
+        # Author + size + profile + notes line
         try:
             size_text = format_file_size(self.state.source_path.stat().st_size)
         except OSError:
@@ -454,6 +504,8 @@ class QueueCard(ctk.CTkFrame):
         else:
             meta_parts.append(t("meta_unknown_author", self._lang))
         meta_parts.append(size_text)
+        if status == "done" and self.state.profile:
+            meta_parts.append(t(f"profile_{self.state.profile}", self._lang))
         if self.state.sent_to_kindle:
             meta_parts.append(t("status_on_kindle", self._lang))
         elif self.state.already_on_kindle:

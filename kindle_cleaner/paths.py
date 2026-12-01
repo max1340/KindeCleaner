@@ -160,8 +160,9 @@ def build_named_output_path(
     suffix_tag: str = "",
     ext: str = ".azw3",
     exclude_existing: Path | None = None,
+    overwrite: bool = False,
 ) -> Path:
-    """Build a non-overwriting output path using custom_stem or source stem."""
+    """Build output path using custom_stem or source stem (optionally overwriting in-place)."""
     target_dir = output_dir if output_dir is not None else source.parent
     target_dir.mkdir(parents=True, exist_ok=True)
     raw_stem = (
@@ -169,6 +170,10 @@ def build_named_output_path(
         if custom_stem is not None and custom_stem.strip()
         else (get_effective_stem(source).strip() or "book")
     )
+    if overwrite:
+        clamped_stem = _clamp_stem_for_path(target_dir, raw_stem, suffix_tag, ext)
+        return target_dir / f"{clamped_stem}{suffix_tag}{ext}"
+
     excluded_norm = (
         os.path.normcase(str(exclude_existing.resolve()))
         if exclude_existing is not None

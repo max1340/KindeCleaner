@@ -267,6 +267,15 @@ STRINGS: dict[str, dict[str, str]] = {
         "author_one": "автор",
         "author_few": "автора",
         "author_many": "авторов",
+        # Re-conversion & profile switch
+        "reconvert_banner_one": "Выбран режим «{profile}» — переконвертировать книгу с новым уровнем чистки?",
+        "reconvert_banner_many": "Выбран режим «{profile}» — в списке есть книги с другим уровнем ({count}).",
+        "btn_reconvert_one": "Переконвертировать",
+        "btn_reconvert_many": "Переконвертировать ({count})",
+        "btn_retry": "Повторить",
+        "menu_reconvert_profile": "Сменить чистку и переконвертировать",
+        "menu_profile_current": "{label} (сейчас)",
+        "toast_reconvert_started": "Переконвертация с режимом «{profile}»",
     }
 }
 
