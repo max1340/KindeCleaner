@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 
 from kindle_cleaner import calibre
-from kindle_cleaner.converter import build_calibre_args
+from kindle_cleaner.converter import _run_ebook_convert, build_calibre_args
 from kindle_cleaner.errors import (
     AccessDeniedError,
     CorruptFileError,
@@ -117,3 +118,11 @@ def test_find_ebook_viewer_and_launch_preview_uses_temp_copy_and_clean_env(monke
     assert staged_path.read_bytes() == b"BOOKMOBI_DATA"
     assert "_MEIPASS2" not in kwargs["env"]
     assert "TCL_LIBRARY" not in kwargs["env"]
+
+
+def test_run_ebook_convert_does_not_deadlock_on_large_output(tmp_path: Path) -> None:
+    _run_ebook_convert(
+        Path(sys.executable),
+        ["-c", "print('x' * 200000)"],
+        tmp_path / "dummy.fb2",
+    )

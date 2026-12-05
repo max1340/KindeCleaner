@@ -235,17 +235,15 @@ def _run_ebook_convert(
     cmd = [str(ebook_convert_path), *args]
     logger.info("Running Calibre: %s", " ".join(cmd))
 
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        creationflags=CREATE_NO_WINDOW,
-    )
+    with tempfile.TemporaryFile(mode="w+b") as out_file:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=out_file,
+            stderr=subprocess.STDOUT,
+            creationflags=CREATE_NO_WINDOW,
+        )
 
-    try:
         while proc.poll() is None:
             if cancel_event is not None and cancel_event.is_set():
                 proc.terminate()
@@ -256,10 +254,8 @@ def _run_ebook_convert(
                 raise ConversionCancelledError()
             time.sleep(0.15)
 
-        output = proc.stdout.read() if proc.stdout else ""
-    finally:
-        if proc.stdout:
-            proc.stdout.close()
+        out_file.seek(0)
+        output = out_file.read().decode("utf-8", errors="replace")
 
     if proc.returncode != 0:
         logger.error("Calibre failed (code %s) for %s:\n%s", proc.returncode, source_path, output)
