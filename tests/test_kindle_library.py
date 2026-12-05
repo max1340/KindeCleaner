@@ -128,6 +128,9 @@ def test_kindle_library_scanner_filters_caches_and_author_fallback(tmp_path: Pat
         custom_title="Дюна",
         custom_author="Фрэнк Герберт",
     )
+    # Only the AZW3 is sent to Kindle; drop the EPUB twin produced next to it
+    if res1.epub_path is not None:
+        res1.epub_path.unlink()
 
     # Book 2: plain filename in "Автор - Название" pattern inside custom subfolder
     sub_dir = docs / "Фантастика"

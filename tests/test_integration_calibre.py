@@ -77,6 +77,12 @@ def test_reconvert_same_source_overwrites_without_numbered_copies(tmp_path: Path
     assert res2.output_path.name == "Антон Чехов - Хамелеон.azw3"
     assert len(list(tmp_path.glob("*.azw3"))) == 1
 
+    # EPUB twin is produced alongside AZW3 and is overwritten in-place too
+    assert res2.epub_path is not None
+    assert res2.epub_path.name == "Антон Чехов - Хамелеон.epub"
+    assert res2.epub_path.read_bytes()[:2] == b"PK"
+    assert len(list(tmp_path.glob("*.epub"))) == 1
+
 
 def test_rejects_azw3_and_unsupported(tmp_path: Path) -> None:
     azw = tmp_path / "already.azw3"

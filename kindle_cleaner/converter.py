@@ -70,6 +70,7 @@ class ConversionResult:
     title: str = ""
     authors: str = ""
     had_source_cover: bool = False
+    epub_path: Path | None = None
 
 
 def _apply_metadata_args(
@@ -273,8 +274,9 @@ def _atomic_install_output(
     custom_stem: str | None,
     output_dir: Path | None,
     suffix_tag: str = "",
+    ext: str = ".azw3",
 ) -> Path:
-    """Atomically install converted .azw3 to desired_dst, falling back if target is locked."""
+    """Atomically install a converted book to desired_dst, falling back if target is locked."""
     desired_dst.parent.mkdir(parents=True, exist_ok=True)
     part_path = desired_dst.with_name(f".{desired_dst.name}.part")
     try:
@@ -294,7 +296,7 @@ def _atomic_install_output(
                 custom_stem,
                 output_dir=output_dir,
                 suffix_tag=suffix_tag,
-                ext=".azw3",
+                ext=ext,
                 overwrite=False,
             )
             shutil.move(str(src_tmp), str(fallback))
@@ -501,6 +503,62 @@ def convert_book(
             output_dir=output_dir,
         )
 
+        # Also produce an EPUB twin with the same cleaning (best effort; AZW3 stays the primary result)
+        epub_output: Path | None = None
+        tmp_epub = tmp_dir / "output.epub"
+        if use_two_stage:
+            epub_args = build_calibre_args(
+                cleaned_epub,
+                tmp_epub,
+                ".epub",
+                stage2_rules,
+                profile,
+                meta=meta,
+                cover_path=cover_path,
+                original_source_path=source_path,
+                is_azw3_stage=True,
+                custom_title=custom_title,
+                custom_author=custom_author,
+            )
+        else:
+            epub_args = build_calibre_args(
+                source_path,
+                tmp_epub,
+                source_ext,
+                effective_rules,
+                profile,
+                input_encoding=detected_encoding,
+                search_replace_file=sr_file,
+                meta=meta,
+                cover_path=cover_path,
+                original_source_path=source_path,
+                is_azw3_stage=True,
+                custom_title=custom_title,
+                custom_author=custom_author,
+            )
+        try:
+            _run_ebook_convert(calibre_exe, epub_args, source_path, cancel_event)
+            if tmp_epub.is_file():
+                epub_target = build_named_output_path(
+                    source_path,
+                    custom_output_stem,
+                    output_dir=output_dir,
+                    ext=".epub",
+                    overwrite=overwrite,
+                )
+                epub_output = _atomic_install_output(
+                    tmp_epub,
+                    epub_target,
+                    source_path=source_path,
+                    custom_stem=custom_output_stem,
+                    output_dir=output_dir,
+                    ext=".epub",
+                )
+        except ConversionCancelledError:
+            raise
+        except ConversionError as exc:
+            logger.warning("EPUB twin conversion failed for %s: %s", source_path, exc)
+
         # Optional Compare mode: also keep an uncleaned copy alongside
         uncleaned_output: Path | None = None
         if keep_uncleaned_copy and profile != "none":
@@ -546,6 +604,7 @@ def convert_book(
         title=final_title,
         authors=final_authors,
         had_source_cover=meta.has_cover,
+        epub_path=epub_output,
     )
 
 
@@ -599,6 +658,18 @@ def update_converted_book_metadata(
         new_output_path = output_path
         new_uncleaned_path = uncleaned_path
 
+        epub_twin = output_path.with_suffix(".epub")
+        if epub_twin.is_file():
+            try:
+                write_ebook_metadata(
+                    ebook_meta_exe,
+                    epub_twin,
+                    title=clean_title,
+                    authors=clean_authors,
+                    cover_path=cover_path,
+                )
+            except ConversionError as exc:
+                logger.warning("EPUB twin metadata update failed for %s: %s", epub_twin, exc)
         if uncleaned_path is not None and uncleaned_path.is_file():
             write_ebook_metadata(
                 ebook_meta_exe,
@@ -622,6 +693,11 @@ def update_converted_book_metadata(
             if os.path.normcase(str(desired_output.resolve())) != os.path.normcase(str(output_path.resolve())):
                 os.replace(output_path, desired_output)
                 new_output_path = desired_output
+                if epub_twin.is_file():
+                    try:
+                        os.replace(epub_twin, desired_output.with_suffix(".epub"))
+                    except OSError as exc:
+                        logger.warning("Could not rename EPUB twin %s: %s", epub_twin, exc)
 
             if uncleaned_path is not None and uncleaned_path.is_file():
                 desired_uncleaned = build_named_output_path(
