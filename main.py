@@ -40,6 +40,11 @@ from kindle_cleaner.kindle_device import (  # noqa: E402
     find_existing_book_on_kindle,
     send_to_kindle,
 )
+from kindle_cleaner.kindle_email import (  # noqa: E402
+    KindleEmailError,
+    load_smtp_config,
+    send_file_to_kindle_email,
+)
 from kindle_cleaner.logging_setup import setup_logging  # noqa: E402
 from kindle_cleaner.notifications import show_windows_toast  # noqa: E402
 from kindle_cleaner.updater import cleanup_old_executables  # noqa: E402
@@ -100,6 +105,25 @@ def _run_headless_context_menu(files: list[Path]) -> int:
                     t("toast_ctx_done_title", lang),
                     t(body_key, lang, name=sent_name),
                 )
+
+            smtp_cfg = load_smtp_config()
+            if smtp_cfg.auto_send_after_convert and result.epub_path is not None and result.epub_path.is_file():
+                try:
+                    email_res = send_file_to_kindle_email(result.epub_path, config=smtp_cfg)
+                    show_windows_toast(
+                        t("toast_ctx_done_title", lang),
+                        t("toast_email_sent", lang, recipient=email_res.recipient, name=result.epub_path.name),
+                    )
+                except KindleEmailError as exc:
+                    show_windows_toast(
+                        t("toast_ctx_error_title", lang),
+                        t("toast_email_error", lang, error=exc.user_message),
+                    )
+                except Exception:
+                    show_windows_toast(
+                        t("toast_ctx_error_title", lang),
+                        t("toast_email_error", lang, error=t("err_unknown", lang)),
+                    )
         except ConversionError as exc:
             exit_code = 1
             show_windows_toast(t("toast_ctx_error_title", lang), exc.user_message)
@@ -121,8 +145,31 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if any(arg in ("--help", "-h") for arg in args):
-        print(f"{APP_DISPLAY_NAME} {APP_VERSION} — конвертер книг в AZW3 для Kindle")
+        print(
+            f"{APP_DISPLAY_NAME} {APP_VERSION} — конвертер книг в AZW3 для Kindle\n"
+            "Использование:\n"
+            "  KindleCleaner [файл1 файл2 ...]      Запуск GUI или конвертация из контекстного меню\n"
+            "  KindleCleaner --send-email <файл>    Отправить .epub (или другой поддерживаемый файл) на Kindle по SMTP"
+        )
         return 0
+
+    if "--send-email" in args:
+        idx = args.index("--send-email")
+        if idx + 1 >= len(args) or args[idx + 1].startswith("-"):
+            print("Ошибка отправки: укажи путь к файлу после --send-email")
+            return 1
+        target_file = Path(args[idx + 1])
+        try:
+            res = send_file_to_kindle_email(target_file)
+            print(res.message)
+            return 0
+        except KindleEmailError as exc:
+            print(f"Ошибка отправки: {exc.user_message}")
+            return 1
+        except Exception as exc:
+            logger.exception("Unexpected error during --send-email for %s", target_file)
+            print(f"Ошибка отправки: {exc}")
+            return 1
 
     file_args = [Path(a) for a in args if not a.startswith("-")]
     if file_args:

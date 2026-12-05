@@ -29,6 +29,7 @@ class QueueItemState:
     status: str = "waiting"  # "waiting" | "converting" | "done" | "error"
     profile: str = "mild"
     output_path: Path | None = None
+    epub_path: Path | None = None
     uncleaned_path: Path | None = None
     error_message: str = ""
     warnings: list[str] | None = None
@@ -42,6 +43,8 @@ class QueueItemState:
     sent_to_kindle: bool = False
     sending_to_kindle: bool = False
     already_on_kindle: bool = False
+    sending_by_email: bool = False
+    sent_by_email: bool = False
 
 
 class QueueCard(ctk.CTkFrame):
@@ -61,6 +64,7 @@ class QueueCard(ctk.CTkFrame):
         on_send_to_kindle: Callable[[str], None],
         kindle_connected: bool = False,
         on_reconvert: Callable[[str, str | None], None] | None = None,
+        on_send_to_kindle_email: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(
             master,
@@ -82,6 +86,7 @@ class QueueCard(ctk.CTkFrame):
         self._on_edit_meta = on_edit_meta
         self._on_send_to_kindle = on_send_to_kindle
         self._on_reconvert = on_reconvert
+        self._on_send_to_kindle_email = on_send_to_kindle_email
 
         self.grid_columnconfigure(1, weight=1)
 
@@ -346,6 +351,22 @@ class QueueCard(ctk.CTkFrame):
                 menu=reconvert_sub,
             )
         if self.state.output_path is not None:
+            if (
+                self._on_send_to_kindle_email is not None
+                and self.state.status == "done"
+                and self.state.epub_path is not None
+                and self.state.epub_path.is_file()
+            ):
+                if self.state.sending_by_email:
+                    menu.add_command(
+                        label=t("menu_sending_kindle_email", lang),
+                        state="disabled",
+                    )
+                else:
+                    menu.add_command(
+                        label=t("menu_send_kindle_email", lang),
+                        command=lambda: self._on_send_to_kindle_email(self.state.item_id),
+                    )
             menu.add_command(
                 label=t("menu_show_in_folder", lang),
                 command=self._handle_show_in_folder,

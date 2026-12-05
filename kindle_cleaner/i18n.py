@@ -281,6 +281,11 @@ STRINGS: dict[str, dict[str, str]] = {
         "menu_show_in_folder": "Показать в папке",
         "menu_preview_uncleaned": "Превью версии без чистки",
         "toast_preview_opening": "Открываем превью книги в Calibre…",
+        # Email (Send to Kindle)
+        "menu_send_kindle_email": "Отправить на Kindle (email)",
+        "menu_sending_kindle_email": "Отправка на email…",
+        "toast_email_sent": "Отправлено на Kindle ({recipient}): {name}",
+        "toast_email_error": "Ошибка отправки на Kindle: {error}",
     }
 }
 

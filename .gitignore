@@ -9,3 +9,7 @@ dist/
 *.download
 .DS_Store
 Thumbs.db
+smtp_config.json
+config.json
+.env
+.env.*

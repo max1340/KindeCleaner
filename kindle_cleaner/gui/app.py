@@ -65,6 +65,11 @@ from kindle_cleaner.kindle_device import (
     format_gb_size,
     send_to_kindle,
 )
+from kindle_cleaner.kindle_email import (
+    KindleEmailError,
+    load_smtp_config,
+    send_file_to_kindle_email,
+)
 from kindle_cleaner.kindle_library import (
     KindleBookItem,
     KindleLibraryScanner,
@@ -722,6 +727,7 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
                 on_send_to_kindle=self._start_send_to_kindle,
                 kindle_connected=(self._kindle_device is not None),
                 on_reconvert=self._reconvert_item,
+                on_send_to_kindle_email=self._start_send_to_kindle_email,
             )
             card.pack(fill="x", padx=6, pady=5)
             self._cards[item_id] = card
@@ -989,6 +995,7 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
                     result: ConversionResult = ev[2]
                     state.status = "done"
                     state.output_path = result.output_path
+                    state.epub_path = result.epub_path
                     state.uncleaned_path = result.uncleaned_path
                     state.warnings = result.warnings
                     state.had_source_cover = result.had_source_cover
@@ -1024,11 +1031,21 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
                             )
                         if self._settings.auto_send_to_kindle and self._kindle_device is not None:
                             self._start_send_to_kindle(item_id, silent_if_missing=True)
+                        smtp_cfg = load_smtp_config()
+                        if (
+                            smtp_cfg.auto_send_after_convert
+                            and state.epub_path is not None
+                            and state.epub_path.is_file()
+                        ):
+                            self._start_send_to_kindle_email(item_id, silent_if_unconfigured=True)
                     card.refresh_state()
                     self.show_toast(t("toast_book_ready", self._lang), kind="success")
                 elif kind == "meta_updated":
                     updated: ConversionResult = ev[2]
                     state.output_path = updated.output_path
+                    epub_twin = updated.output_path.with_suffix(".epub")
+                    if epub_twin.is_file():
+                        state.epub_path = epub_twin
                     state.uncleaned_path = updated.uncleaned_path
                     state.title = updated.title
                     state.author = updated.authors
@@ -1074,6 +1091,24 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
                     state.sending_to_kindle = False
                     card.refresh_state()
                     self.show_toast(str(ev[2]), kind="warning", duration_ms=4500)
+                elif kind == "email_sent":
+                    state.sending_by_email = False
+                    state.sent_by_email = True
+                    card.refresh_state()
+                    recipient = str(ev[2])
+                    sent_name = state.epub_path.name if state.epub_path else state.title
+                    self.show_toast(
+                        t("toast_email_sent", self._lang, recipient=recipient, name=sent_name),
+                        kind="success",
+                    )
+                elif kind == "email_send_error":
+                    state.sending_by_email = False
+                    card.refresh_state()
+                    self.show_toast(
+                        t("toast_email_error", self._lang, error=str(ev[2])),
+                        kind="warning",
+                        duration_ms=4500,
+                    )
                 elif kind == "error":
                     state.status = "error"
                     state.error_message = str(ev[2])
@@ -1491,6 +1526,42 @@ class KindleCleanerApp(ctk.CTk, TkinterDnD.DnDWrapper):
             except Exception:
                 logger.exception("Unexpected error sending %s to Kindle", azw3_path)
                 self._events.put(("kindle_send_error", item_id, t("err_kindle_busy", self._lang)))
+
+        self._executor.submit(_worker)
+
+    def _start_send_to_kindle_email(
+        self,
+        item_id: str,
+        *,
+        silent_if_unconfigured: bool = False,
+    ) -> None:
+        state = self._items.get(item_id)
+        card = self._cards.get(item_id)
+        if state is None or card is None:
+            return
+        if state.sending_by_email:
+            return
+        target_path = state.epub_path
+        if target_path is None or not target_path.is_file():
+            if not silent_if_unconfigured:
+                self.show_toast(
+                    t("toast_email_error", self._lang, error="EPUB-файл для отправки не найден."),
+                    kind="warning",
+                )
+            return
+
+        state.sending_by_email = True
+        card.refresh_state()
+
+        def _worker() -> None:
+            try:
+                res = send_file_to_kindle_email(target_path)
+                self._events.put(("email_sent", item_id, res.recipient))
+            except KindleEmailError as exc:
+                self._events.put(("email_send_error", item_id, exc.user_message))
+            except Exception as exc:
+                logger.exception("Unexpected error emailing %s to Kindle", target_path)
+                self._events.put(("email_send_error", item_id, str(exc)))
 
         self._executor.submit(_worker)
 

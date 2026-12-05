@@ -1,0 +1,8 @@
+{
+  "smtp_host": "smtp.gmail.com",
+  "smtp_port": 587,
+  "sender_email": "your_approved_email@gmail.com",
+  "app_password": "your-16-char-app-password",
+  "kindle_email": "maxim13042002_send@kindle.com",
+  "auto_send_after_convert": false
+}
