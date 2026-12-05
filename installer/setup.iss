@@ -1,7 +1,7 @@
 ; Inno Setup 6 installer script for KindleCleaner ("Книги для Kindle")
 #define MyAppName "Книги для Kindle"
 #define MyAppExeName "KindleCleaner.exe"
-#define MyAppVersion "1.2.5"
+#define MyAppVersion "1.3.0"
 #define MyAppPublisher "KindleCleaner"
 #define MyAppURL "https://calibre-ebook.com/download_windows"
 
